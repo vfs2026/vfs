@@ -124,6 +124,7 @@ table thead th.sticky-check{
   @media (max-width:1100px){ :root{--sticky-name:160px} }
   .controls{display:flex;gap:8px;align-items:center;margin-bottom:8px}
   .search{width:260px}
+  .company-name-column { min-width:150px; width:150px; white-space:normal; }
   .logo { width:36px; height:36px; border-radius:6px; object-fit:cover; }
   .logo-large { width:48px; height:48px; border-radius:6px; object-fit:cover; }
   .header-title { display:flex; align-items:center; gap:10px; }
@@ -390,7 +391,7 @@ table thead th.sticky-check{
 
           <div class="table-wrap" style="margin-top:10px">
             <table id="salaryTable"><thead><tr>
-              <th class="sticky-id">S.No</th><th class="sticky-name">User ID - Name</th><th class="pf-number-column">PF No</th>
+              <th class="sticky-id">S.No</th><th class="sticky-name">User ID - Name</th><th class="pf-number-column">PF No</th><th class="company-name-column">Company</th>
               <th>Amt/Shift</th><th>Total Shift</th><th>Total Amt</th>
               <th>Monthly Advance</th><th>Mess</th><th>U/F</th>
 <th>PF1</th>
@@ -413,53 +414,17 @@ table thead th.sticky-check{
 ================================ -->
 <div id="accountTabContent" class="tab-content card hidden">
   <div class="card" id="accountCard" style="margin-top:0">
-    <h3>Other Bank Account Summary</h3>
+    <h3>Company Account Summary</h3>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
       <label>Month</label>
       <input type="month" id="accountMonth">
       <button class="btn" id="showAccountSummary">Show Summary</button>
       <div style="flex:1"></div>
-      <button id="exportAccountCSV">Export CSV</button>
-      <button id="exportAccountXLS">Export Excel (.xlsx)</button>
-      <button id="exportAccountTXT">Export Notepad (.txt)</button>
     </div>
     <div id="accountTotalBox" style="margin-bottom:10px;padding:10px;border:2px solid #28a745;border-radius:8px;background:#eaffea;font-weight:bold;font-size:16px">
       OTHER BANK TOTAL : ₹ 0.00 &nbsp; | &nbsp; WITHIN BANK TOTAL : ₹ 0.00
     </div>
-    <div class="table-wrap">
-      <table id="accountSummaryTable">
-        <thead>
-          <tr>
-            <th>COMPANY ACCOUNT NO</th>
-            <th>DATE</th>
-            <th>SALARY</th>
-            <th>IFSC CODE</th>
-            <th>PARTY ACCOUNT NO</th>
-            <th>PARTY NAME</th>
-            <th>BANK NAME</th>
-            <th>BRANCH NAME</th>
-            <th>MOBILE NO</th>
-            <th>S.NO</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <div class="card" style="margin-top:16px">
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
-        <h3 style="margin:0">Within Bank Account Summary</h3>
-        <div style="flex:1"></div>
-        <button id="exportWithinBankXLS">Export Within Bank Excel (.xlsx)</button>
-      </div>
-      <div class="table-wrap">
-        <table id="withinBankSummaryTable">
-          <thead>
-            <tr><th>ACC NO</th><th>PARTY NAME</th><th>S.NO</th><th>AMOUNT</th><th>DESCRIPTION</th></tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </div>
+    <div id="companyAccountTables"></div>
   </div>
 </div>
 
@@ -550,6 +515,12 @@ table thead th.sticky-check{
     <label>Name</label><input id="modalName"><br>
     <label>Password</label><input id="modalPwd"><br>
     <label>Rate per shift (₹)</label><input id="modalRate" type="number" min="0" step="0.01"><br>
+    <label>Company</label>
+    <div style="display:flex;gap:6px;align-items:center;margin:4px 0 10px">
+      <select id="modalCompany" style="min-width:180px"><option value="">No company</option></select>
+      <input id="newCompanyName" type="text" maxlength="40" placeholder="New company name" style="width:170px">
+      <button type="button" id="addCompanyBtn">+ Add Company</button>
+    </div>
     <div style="margin:10px 0;padding:8px;border:1px solid #d6e0ef;border-radius:6px">
       <strong>PF Details</strong>
       <div class="small muted">Keep the User ID unchanged. Add these numbers after the labour becomes eligible.</div>
@@ -768,6 +739,58 @@ async function fetchAllLabours(){
   return labs;
 }
 
+let companyList = [];
+async function loadCompanies(selectedId = '') {
+  let snapshot = { docs: [] };
+  try { snapshot = await db.collection('companies').get(); }
+  catch (error) { console.warn('Company list could not be loaded:', error.message); }
+  companyList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  const labSnap = await db.collection('labours').get();
+  const legacyCompanies = new Map();
+  labSnap.docs.forEach(doc => {
+    const lab = doc.data() || {};
+    if (lab.companyName) legacyCompanies.set(lab.companyId || lab.companyCode || lab.companyName, {
+      id: lab.companyId || lab.companyCode || lab.companyName,
+      name: lab.companyName,
+      code: lab.companyCode || ''
+    });
+  });
+  legacyCompanies.forEach(legacy => {
+    if (!companyList.some(company => company.name.toLowerCase() === legacy.name.toLowerCase())) companyList.push(legacy);
+  });
+  companyList.sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), undefined, { numeric: true }));
+  const select = $('modalCompany');
+  if (select) {
+    select.innerHTML = '<option value="">No company</option>' + companyList.map(company =>
+      `<option value="${escapeHtml(company.id)}">${escapeHtml(company.name)} (${escapeHtml(company.code || '')})</option>`
+    ).join('');
+    select.value = selectedId || '';
+  }
+}
+
+async function addCompany() {
+  if (!isOwnerSignedIn()) { alert('Owner login required'); return; }
+  const name = $('newCompanyName').value.trim();
+  if (!name) { alert('Type the company name, then click Add Company.'); $('newCompanyName').focus(); return; }
+  if (companyList.some(company => company.name.toLowerCase() === name.toLowerCase())) {
+    alert('That company already exists.');
+    return;
+  }
+  const usedCodes = new Set(companyList.map(company => String(company.code || '').toUpperCase()));
+  let index = 1;
+  let code = '';
+  do { code = `C${index.toString(36).toUpperCase()}`; index++; } while (usedCodes.has(code));
+  try {
+    const companyRef = db.collection('companies').doc();
+    await companyRef.set({ name, code, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    await loadCompanies(companyRef.id);
+    $('newCompanyName').value = '';
+  } catch (error) {
+    alert(`Could not add company: ${error.message}`);
+  }
+}
+$('addCompanyBtn').onclick = addCompany;
+
 
 async function fetchLabourById(id){
   const d = await db.collection('labours').doc(id).get();
@@ -809,7 +832,8 @@ async function saveLabourToFirestore(lab) {
       activeFrom: isRejoining ? ($('ownerMonth').value || getMonth()) : existingLabour.activeFrom,
       inactiveFrom: null,
 
-      order: lab.order || 0
+      order: lab.order || 0,
+      companyId: lab.companyId || '', companyName: lab.companyName || '', companyCode: lab.companyCode || ''
     }, { merge: true });
 
     if (isRejoining) {
@@ -848,6 +872,7 @@ async function saveLabourToFirestore(lab) {
     inactiveFrom: null,
 
     order: lab.order || 0,
+    companyId: lab.companyId || '', companyName: lab.companyName || '', companyCode: lab.companyCode || '',
 
     createdAt:
         firebase.firestore.FieldValue.serverTimestamp()
@@ -1102,7 +1127,7 @@ async function generateOwnerTable(scrollToTop = true){
     const d = await db.collection('attendance').doc(key).get();
     attMap[l.id] = d.exists ? d.data() : {shifts:{}, rate: l.rate};
   }));
- let html = '<table id="ownerTable"><thead><tr><th class="sticky-id">S.No</th><th class="sticky-check">✓</th><th class="sticky-name">User ID - Name</th><th class="pf-number-column">PF No</th>';
+ let html = '<table id="ownerTable"><thead><tr><th class="sticky-id">S.No</th><th class="sticky-check">✓</th><th class="sticky-name">User ID - Name</th><th class="pf-number-column">PF No</th><th class="company-name-column">Company</th>';
   days.forEach(d => {
   const isSunday = new Date(`${month}-${String(d).padStart(2,'0')}`).getDay() === 0;
   html += `<th class="${isSunday ? 'sunday-col' : ''}">${d}</th>`;
@@ -1127,6 +1152,7 @@ async function generateOwnerTable(scrollToTop = true){
     ${l.id} - ${l.name}
   </td>
   <td class="pf-number-column">${l.pfNo || ''}</td>
+  <td class="company-name-column">${escapeHtml(l.companyName || '')}</td>
 `;
     days.forEach(d=>{ const v = rec.shifts && (rec.shifts[d] !== undefined) ? rec.shifts[d] : 0; total += Number(v)||0; const isAbsent = Number(v) === 0;
 const displayVal = isAbsent ? 'A' : v;
@@ -1166,6 +1192,7 @@ html += `
     <td class="sticky-name">
       <strong>ATTENDED COUNT</strong>
     </td>
+    <td></td>
     <td></td>
     ${days.map(d => `<td class="att-count" data-day="${d}">0</td>`).join('')}
    <td class="sticky-check"></td>
@@ -1253,6 +1280,20 @@ function updateAttendanceCounts() {
 
 document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
+
+  if (event.ctrlKey && !event.altKey && !event.shiftKey && key === 'a') {
+    const activeElement = document.activeElement;
+    const editingText = activeElement && (
+      activeElement.matches('input, textarea, select') ||
+      activeElement.isContentEditable
+    );
+    const addLabourButton = $('addLabour');
+    if (!editingText && addLabourButton && !addLabourButton.disabled) {
+      event.preventDefault();
+      addLabourButton.click();
+    }
+    return;
+  }
 
   if (event.altKey && !event.ctrlKey && key === 's') {
     const activeTab = Array.from(document.querySelectorAll('.tab-content'))
@@ -1857,18 +1898,37 @@ function recalcSalaryTotals() {
     });
 
   const grandTotal = totalAc + totalWithinAc + totalCash;
+  const companyTotals = new Map();
+  document.querySelectorAll('#salaryTable tbody tr').forEach(tr => {
+    if (tr.querySelector('.sal-exclude')?.checked) return;
+    const code = tr.dataset.companyCode || 'UN';
+    const name = tr.dataset.companyName || 'Unassigned';
+    if (!companyTotals.has(code)) companyTotals.set(code, { code, name, ac: 0, within: 0, cash: 0, total: 0 });
+    const totals = companyTotals.get(code);
+    const paid = parseFloat(tr.querySelector('.sal-paid')?.value) || 0;
+    if (paid <= 0) return;
+    const mode = tr.querySelector('.sal-paymentMode')?.value || 'Cash';
+    if (mode === 'A/c') totals.ac += paid;
+    else if (mode === 'Within A/c') totals.within += paid;
+    else totals.cash += paid;
+    totals.total += paid;
+  });
+  companyList.forEach(company => {
+    if (!companyTotals.has(company.code)) companyTotals.set(company.code, {
+      code: company.code, name: company.name, ac: 0, within: 0, cash: 0, total: 0
+    });
+  });
+  const companyRows = [...companyTotals.values()]
+    .sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true }))
+    .map(company => `<tr><td><strong>${escapeHtml(company.name)}</strong></td><td>₹ ${company.ac.toFixed(2)}</td><td>₹ ${company.within.toFixed(2)}</td><td>₹ ${company.cash.toFixed(2)}</td><td><strong>₹ ${company.total.toFixed(2)}</strong></td></tr>`)
+    .join('');
 
   const box = document.getElementById('salaryTotalsBox');
 
   if (box) {
     box.innerHTML =
-      `<div>A/c Total : ₹ ${totalAc.toFixed(2)}</div>
-       <div>Within A/c Total : ₹ ${totalWithinAc.toFixed(2)}</div>
-       <div>Cash Total : ₹ ${totalCash.toFixed(2)}</div>
-       <hr style="margin:6px 0">
-       <div style="font-size:16px">
-         GRAND TOTAL : ₹ ${grandTotal.toFixed(2)}
-       </div>`;
+      `<table style="border-collapse:collapse;width:100%"><thead><tr><th>Company</th><th>A/c</th><th>Within</th><th>Cash</th><th>Total</th></tr></thead><tbody>${companyRows}</tbody></table>
+       <hr style="margin:6px 0"><div style="font-size:16px"><strong>GRAND TOTAL : ₹ ${grandTotal.toFixed(2)}</strong></div>`;
   }
 }
 // ✅ ADD TO PAYMENT MODE TOTALS
@@ -1877,11 +1937,14 @@ function recalcSalaryTotals() {
 
     const tr = document.createElement('tr');
 tr.dataset.id = l.id;
+tr.dataset.companyCode = l.companyCode || '';
+tr.dataset.companyName = l.companyName || '';
 tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
    tr.innerHTML = `
 <td class="sticky-id">${i+1}</td>
 <td class="sticky-name">${l.id} - ${l.name}</td>
 <td class="pf-number-column">${l.pfNo || ''}</td>
+<td class="company-name-column">${escapeHtml(l.companyName || '')}</td>
 
 <td>
 <input class="sal-amt sal-editable"
@@ -2246,7 +2309,9 @@ other: tr.querySelector('.sal-other')?.value || 0,
 bonus: tr.querySelector('.sal-bonus')?.value || 0,
 paymentMode: tr.querySelector('.sal-paymentMode')?.value || '',
 paidSalary: Math.round(Number(tr.querySelector('.sal-paid')?.value || 0)),
-remarks: tr.querySelector('.sal-remarks')?.value || '',
+      remarks: tr.querySelector('.sal-remarks')?.value || '',
+      companyName: tr.dataset.companyName || 'Unassigned',
+      companyCode: tr.dataset.companyCode || '',
     
     });
 
@@ -2274,11 +2339,18 @@ const orderedRows = [...acRows, ...withinAcRows, ...cashRows];
 
   const header = ['S.No','User ID','Name','Amt/Shift','Total Shift','Total Amt','Monthly Advance','Mess','U/F','P/F','Debit','JVC','Other','Payment Mode','Paid Salary','Remarks/Sign'];
 
- const csvRows = orderedRows.map(r => [
-    r.sno, r.id, `"${r.name.replace(/"/g,'""')}"`, r.amtPerShift, r.totalShift, r.totalAmt, r.monthlyAdvance, r.mess, r.uf, r.pf, r.debit, r.jvc, r.other, r.paymentMode, r.paidSalary, `"${r.remarks.replace(/"/g,'""')}"`
-  ].join(','));
-
-  const csv = [header.join(',')].concat(csvRows).join('\n');
+ const companies = [...new Set(orderedRows.map(r => r.companyName || 'Unassigned'))];
+ const csvRows = [];
+ companies.forEach(company => {
+   const companyRows = orderedRows.filter(r => (r.companyName || 'Unassigned') === company);
+   if (!companyRows.length) return;
+   csvRows.push(`"${company.replace(/"/g,'""')}"`, header.join(','));
+   companyRows.forEach(r => csvRows.push([
+      r.sno, r.id, `"${r.name.replace(/"/g,'""')}"`, r.amtPerShift, r.totalShift, r.totalAmt, r.monthlyAdvance, r.mess, r.uf, r.pf, r.debit, r.jvc, r.other, r.paymentMode, r.paidSalary, `"${r.remarks.replace(/"/g,'""')}"`
+    ].join(',')));
+   csvRows.push('');
+ });
+  const csv = csvRows.join('\n');
   downloadBlob(csv, `salary_sheet_${month}.csv`, 'text/csv');
 }
 
@@ -2295,31 +2367,14 @@ const orderedRows = [...acRows, ...withinAcRows, ...cashRows];
 
   const header = ['S.No','User ID','Name','Amt/Shift','Total Shift','Total Amt','Monthly Advance','Mess','U/F','P/F','Debit','JVC','Other','Payment Mode','Paid Salary','Remarks/Sign'];
 
-  let html = '<table border="1"><tr>' + header.map(h=>`<th>${h}</th>`).join('') + '</tr>';
-  rows.forEach(r => {
-  html += `
-<tr>
-<td>${r.sno}</td>
-<td>${r.id}</td>
-<td>${r.name}</td>
-<td>${r.amtPerShift}</td>
-<td>${r.totalShift}</td>
-<td>${r.totalAmt}</td>
-<td>${r.monthlyAdvance}</td>
-<td>${r.mess}</td>
-<td>${r.uf}</td>
-<td>${r.pf}</td>        <!-- ✅ PF ONLY -->
-<td>${r.debit}</td>
-<td>${r.jvc}</td>
-<td>${r.other}</td>
-<td>${r.paymentMode}</td>
-<td>${r.paidSalary}</td>
-<td>${r.remarks}</td>
-</tr>`;
-});
-
-  html += '</table>';
-  downloadBlob('\uFEFF'+html, `salary_sheet_${month}.xls`, 'application/vnd.ms-excel');
+  const workbook = XLSX.utils.book_new();
+  const companies = [...new Set(orderedRows.map(r => r.companyName || 'Unassigned'))];
+  companies.forEach(company => {
+    const companyRows = orderedRows.filter(r => (r.companyName || 'Unassigned') === company);
+    const data = companyRows.map(r => [r.sno,r.id,r.name,r.amtPerShift,r.totalShift,r.totalAmt,r.monthlyAdvance,r.mess,r.uf,r.pf,r.debit,r.jvc,r.other,r.paymentMode,r.paidSalary,r.remarks]);
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([header, ...data]), company.slice(0,31) || 'Company');
+  });
+  XLSX.writeFile(workbook, `salary_sheet_${month}.xlsx`, { bookType: 'xlsx', compression: true });
 }
 function formatMonthName(monthStr){
   // monthStr = "2026-01"
@@ -2337,16 +2392,17 @@ async function exportSalaryPDF(){
   if(!month){ alert('Select month'); return; }
 
   const rows = await collectSalaryForMonth(month);
-  const sections = [
-    { title: 'A/C PAYMENT', rows: rows.filter(r => r.paymentMode === 'A/c') },
-    { title: 'WITHIN A/C PAYMENT', rows: rows.filter(r => r.paymentMode === 'Within A/c') },
-    { title: 'CASH PAYMENT', rows: rows.filter(r => r.paymentMode === 'Cash') }
-  ];
+  const companies = [...new Set(rows.map(r => r.companyName || 'Unassigned'))];
+  const sections = companies.flatMap(company => [
+    { title: `${company} — A/C PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && r.paymentMode === 'A/c') },
+    { title: `${company} — WITHIN A/C PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && r.paymentMode === 'Within A/c') },
+    { title: `${company} — CASH PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && r.paymentMode === 'Cash') }
+  ]);
   if(rows.length === 0){ alert('No salary data'); return; }
 
   const columns = [8,15,15,68,14,12,16,16,12,10,10,12,12,12,12,17,16];
   const colgroup = `<colgroup>${columns.map(width => `<col style="width:${(width / 277 * 100).toFixed(4)}%">`).join('')}</colgroup>`;
-  const header = `<thead><tr>${['S.No','ID','PF No','Name','Amt','Shift','Total','Advance','Mess','U/F','P/F','Debit','JVC','Other','Bonus','Paid','Mode'].map(label => `<th>${label}</th>`).join('')}</tr></thead>`;
+  const headerRow = `<tr>${['S.No','ID','PF No','Name','Amt','Shift','Total','Advance','Mess','U/F','P/F','Debit','JVC','Other','Bonus','Paid','Mode'].map(label => `<th>${label}</th>`).join('')}</tr>`;
   const renderSalaryRow = r => `<tr>
     <td>${r.sno}</td><td>${r.id}</td><td>${r.pfNo}</td><td class="name-cell">${r.name}</td>
     <td>${r.amtPerShift}</td><td>${r.totalShift}</td><td>${r.totalAmt}</td><td>${r.monthlyAdvance}</td>
@@ -2362,25 +2418,19 @@ async function exportSalaryPDF(){
     const subtotal = `<tr class="subtotal"><td colspan="15">${section.title} TOTAL</td><td colspan="2">₹ ${sectionTotal.toFixed(2)}</td></tr>`;
     const grand = index === nonEmptySections.length - 1 ? `<tr class="grand-total"><td colspan="15">GRAND TOTAL</td><td colspan="2">₹ ${grandTotal.toFixed(2)}</td></tr>` : '';
     return `<section class="salary-pdf-section">
-      <header class="statement-heading">
-        <h1>VEERANAR FINISHERS</h1>
-        <div class="statement-title">MONTHLY SALARY STATEMENT</div>
-        <div class="statement-period">${formatMonthName(month)}</div>
-      </header>
       <table class="salary-pdf-table">${colgroup}<thead>
         <tr class="section-header"><th colspan="17">${section.title}</th></tr>
-        ${header.slice(7, -8)}
+        ${headerRow}
       </thead><tbody>
         ${section.rows.map(renderSalaryRow).join('')}${subtotal}${grand}
       </tbody></table>
-      <footer class="statement-footer">Salary statement · ${formatMonthName(month)}</footer>
     </section>`;
   }).join('');
   const element = document.createElement('div');
   element.style.cssText = 'display:block;width:287mm;margin:0;padding:0;background:#fff;';
   element.innerHTML = `<style>
     .salary-pdf-section{box-sizing:border-box;width:287mm;margin:0;padding:0;background:#fff;color:#17212b;font-family:Arial,Helvetica,sans-serif;page-break-inside:auto;break-inside:auto}
-    .salary-pdf-section + .salary-pdf-section{page-break-before:always;break-before:page}
+    .salary-pdf-section + .salary-pdf-section{page-break-before:auto;break-before:auto}
     .statement-heading{text-align:center;border-bottom:1px solid #8799aa;margin:0 0 5mm;padding:0 0 3mm;line-height:1.2}
     .statement-heading h1{display:block;font-size:15px;letter-spacing:.5px;margin:0 0 1mm;padding:0}
     .statement-title{font-weight:bold;font-size:11px}
@@ -2394,7 +2444,11 @@ async function exportSalaryPDF(){
     .salary-pdf-table .subtotal td,.salary-pdf-table .grand-total td{text-align:right;font-weight:bold;background:#f7f9fa;padding:4px}
     .salary-pdf-table .grand-total td{border-top:2px solid #455565;font-size:9px}
     .statement-footer{border-top:1px solid #c5cdd4;margin-top:3mm;padding-top:1.5mm;text-align:center;font-size:7px;color:#596875}
-  </style>${sectionMarkup}`;
+  </style><header class="statement-heading">
+    <h1>VEERANAR FINISHERS</h1>
+    <div class="statement-title">MONTHLY SALARY STATEMENT</div>
+    <div class="statement-period">${formatMonthName(month)}</div>
+  </header>${sectionMarkup}<footer class="statement-footer">Salary statement · ${formatMonthName(month)}</footer>`;
   document.body.appendChild(element);
   try{
     await html2pdf().from(element).set({
@@ -2402,7 +2456,7 @@ async function exportSalaryPDF(){
       filename: `salary_sheet_${month}.pdf`,
       image: { type: 'jpeg', quality: 1 },
       html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0 },
-      pagebreak: { mode: ['css', 'legacy'], avoid: ['.salary-pdf-table tr'] },
+      pagebreak: { mode: ['css', 'legacy'], avoid: ['.salary-pdf-table tr', '.statement-heading'] },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' }
     }).save();
   } finally {
@@ -2443,10 +2497,10 @@ async function renderLabourList(){
   originalLabourOrder = labs.map(l => l.id);
 
   // Build table rows as draggable when reorder is enabled.
-  let html = '<table id="labourTable"><thead><tr><th>S.No</th><th>User ID</th><th>Name</th><th>PF No</th><th>Rate/shift</th><th>Payment Mode</th><th>Actions</th></tr></thead><tbody>';
+  let html = '<table id="labourTable"><thead><tr><th>S.No</th><th>User ID</th><th>Name</th><th>PF No</th><th>Co</th><th>Rate/shift</th><th>Payment Mode</th><th>Actions</th></tr></thead><tbody>';
   labs.forEach((l,i)=>{
     // add draggable-row class only if reorderEnabled is true (we will toggle later)
-    html += `<tr class="lab-row draggable-row" data-id="${l.id}" draggable="false"><td class="lab-sno">${i+1}</td><td>${l.id}</td><td class="left">${l.name}</td><td>${l.pfNo || ''}</td><td>₹${Number(l.rate).toFixed(2)}</td><td>${l.paymentMode || 'Cash'}</td><td><button onclick="openEditLabour('${l.id}')">Edit</button> <button onclick="deleteLabour('${l.id}')">Delete</button></td></tr>`;
+    html += `<tr class="lab-row draggable-row" data-id="${l.id}" draggable="false"><td class="lab-sno">${i+1}</td><td>${escapeHtml(l.id)}</td><td class="left">${escapeHtml(l.name)}</td><td>${escapeHtml(l.pfNo || '')}</td><td class="company-name-column">${escapeHtml(l.companyName || '')}</td><td>₹${Number(l.rate).toFixed(2)}</td><td>${escapeHtml(l.paymentMode || 'Cash')}</td><td><button onclick="openEditLabour('${l.id}')">Edit</button> <button onclick="deleteLabour('${l.id}')">Delete</button></td></tr>`;
   });
   html += '</tbody></table>';
   $('labourList').innerHTML = html;
@@ -2705,6 +2759,7 @@ function openLabourModal(editId){
       $('labourModalTitle').textContent = 'Edit Labour';
       $('modalUserId').value = lab.id; $('modalName').value = lab.name; $('modalPwd').value = lab.password; $('modalRate').value = lab.rate;
       $('modalPFNo').value = lab.pfNo || '';
+      loadCompanies(lab.companyId || '');
       $('modalPayMode').value = lab.paymentMode || 'Cash';
       $('modalAccountNo').value = lab.accountNo || '';
 $('modalHolderName').value = lab.holderName || '';
@@ -2717,9 +2772,11 @@ $('modalBankName').value = lab.bankName || '';$('labourModal').dataset.edit = ed
       scrollToElement($('labourModal'));
     }).catch(()=>{ alert('Failed to fetch labour'); });
   } else {
+    loadCompanies();
     $('labourModalTitle').textContent = 'Add Labour';
     $('modalUserId').value=''; $('modalName').value=''; $('modalPwd').value='1234'; $('modalRate').value='500';
     $('modalPFNo').value='';
+    $('modalCompany').value = '';
     $('modalPayMode').value = 'Cash';
 $('modalAccountNo').value = '';
 $('modalHolderName').value = '';
@@ -2755,6 +2812,7 @@ const mobileNo = $('modalMobileNo').value.trim();
 const ifsc = $('modalIFSC').value.trim().toUpperCase();
 const bankName = $('modalBankName').value.trim();
 const branch = $('modalBranch').value.trim();
+const company = companyList.find(item => item.id === $('modalCompany').value);
 
   if(!id || !name){
     alert('User ID and Name are required');
@@ -2773,6 +2831,9 @@ const lab = {
    rate,
    pfNo,
    paymentMode,
+   companyId: company?.id || '',
+   companyName: company?.name || '',
+   companyCode: company?.code || '',
 
    accountNo,
    holderName,
@@ -3181,6 +3242,7 @@ $('exportSalaryPDF').onclick = exportSalaryPDF;
 /* init on load - we only call renderLabourList and populateAdvSelect here as initOwnerView handles the first tab switch */
 window.addEventListener('load', async ()=>{ 
   try{ 
+    await loadCompanies();
     await renderLabourList(); 
   
   }catch(e){ 
@@ -3334,6 +3396,7 @@ const ACCOUNT_SUMMARY_HEADERS = [
 const WITHIN_BANK_HEADERS = ['ACC NO', 'PARTY NAME', 'S.NO', 'AMOUNT', 'DESCRIPTION'];
 let accountSummaryExportRows = [];
 let withinBankExportRows = [];
+let accountSummaryCompanyRows = new Map();
 
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>'"]/g, char => ({
@@ -3400,6 +3463,21 @@ function downloadExcelWorkbook(headers, rows, filename, sheetName) {
     XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
     XLSX.writeFile(workbook, filename, { bookType: 'xlsx', compression: true });
 }
+function downloadCompanyWorkbook(groups, type, month) {
+    const workbook = XLSX.utils.book_new();
+    groups.forEach(group => {
+        const rows = (type === 'within' ? group.withinRows : group.otherRows).map(
+            type === 'within' ? buildWithinBankExportRow : buildBankExportRow
+        );
+        rows.push(exportTotalRow(rows, type === 'within' ? WITHIN_BANK_HEADERS.length : ACCOUNT_SUMMARY_HEADERS.length,
+            type === 'within' ? 3 : 2));
+        const headers = type === 'within' ? WITHIN_BANK_HEADERS : ACCOUNT_SUMMARY_HEADERS;
+        const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+        sheet['!cols'] = headers.map((h, i) => ({ wch: Math.min(40, Math.max(String(h).length + 2, ...rows.map(r => String(r[i] ?? '').length + 2))) }));
+        XLSX.utils.book_append_sheet(workbook, sheet, (group.name || 'Company').slice(0, 31));
+    });
+    XLSX.writeFile(workbook, `${type === 'within' ? 'within_bank' : 'other_bank'}_summary_${month || 'export'}.xlsx`, { bookType: 'xlsx', compression: true });
+}
 function isExcludedInOpenSalarySheet(labourId, month) {
     // Respect an Exclude box immediately, even before the owner presses Save Salary Sheet.
     const salaryMonth = $('salaryMonth')?.value || $('ownerMonth')?.value;
@@ -3415,52 +3493,40 @@ function isExcludedInOpenSalarySheet(labourId, month) {
     });
 }
 
-$('exportAccountCSV').onclick = function () {
-    const month = $('accountMonth').value || $('salaryMonth').value || $('ownerMonth').value;
-    const exportRows = accountSummaryExportRows.map(buildBankExportRow);
-    exportRows.push(exportTotalRow(exportRows, ACCOUNT_SUMMARY_HEADERS.length, 2));
-    const csv = [ACCOUNT_SUMMARY_HEADERS.join(',')].concat(
-        exportRows.map(row => row.map(accountSummaryCsvValue).join(','))
-    );
-    downloadBlob(csv.join('\n'), `account_summary_${month || 'export'}.csv`, 'text/csv');
-};
-
-$('exportAccountXLS').onclick = function () {
-    const month = $('accountMonth').value || $('salaryMonth').value || $('ownerMonth').value;
-    const exportRows = accountSummaryExportRows.map(buildBankExportRow);
-    exportRows.push(exportTotalRow(exportRows, ACCOUNT_SUMMARY_HEADERS.length, 2));
-    downloadExcelWorkbook(ACCOUNT_SUMMARY_HEADERS, exportRows,
-        `account_summary_${month || 'export'}.xlsx`, 'Account Summary');
-};
-$('exportAccountTXT').onclick = function () {
+function exportCompanyAccount(companyId, type, format) {
+    const group = accountSummaryCompanyRows.get(companyId);
+    if (!group) return;
     const month = $('accountMonth').value || $('salaryMonth').value || $('ownerMonth').value || 'export';
-    const rows = accountSummaryExportRows.map(buildBankExportRow);
-    rows.push(exportTotalRow(rows, ACCOUNT_SUMMARY_HEADERS.length, 2));
-    const clean = value => String(value ?? '').replace(/[\t\r\n]+/g, ' ').trim();
-    const widths = ACCOUNT_SUMMARY_HEADERS.map((header, index) => Math.max(
-        header.length,
-        ...rows.map(row => clean(row[index]).length)
-    ));
-    const formatRow = row => '| ' + row.map((value, index) => clean(value).padEnd(widths[index])).join(' | ') + ' |';
-    const divider = '+-' + widths.map(width => '-'.repeat(width)).join('-+-') + '-+';
-    const table = [divider, formatRow(ACCOUNT_SUMMARY_HEADERS), divider,
-        ...rows.map(formatRow), divider].join('\r\n');
-    const text = [
-        `ACCOUNT SUMMARY — ${month}`,
-        '',
-        'OTHER BANK ACCOUNT SUMMARY',
-        table
-    ].join('\r\n');
-    downloadBlob('\uFEFF' + text, `account_summary_${month}.txt`, 'text/plain;charset=utf-8');
-};
-
-$('exportWithinBankXLS').onclick = function () {
-    const month = $('accountMonth').value || $('salaryMonth').value || $('ownerMonth').value;
-    const exportRows = withinBankExportRows.map(buildWithinBankExportRow);
-    exportRows.push(exportTotalRow(exportRows, WITHIN_BANK_HEADERS.length, 3));
-    downloadExcelWorkbook(WITHIN_BANK_HEADERS, exportRows,
-        `within_bank_summary_${month || 'export'}.xlsx`, 'Within Bank Summary');
-};$('showAccountSummary').onclick = renderAccountSummary;
+    const within = type === 'within';
+    const headers = within ? WITHIN_BANK_HEADERS : ACCOUNT_SUMMARY_HEADERS;
+    const raw = within ? group.withinRows : group.otherRows;
+    const rows = raw.map(within ? buildWithinBankExportRow : buildBankExportRow);
+    rows.push(exportTotalRow(rows, headers.length, within ? 3 : 2));
+    const slug = (group.name || 'company').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '').toLowerCase();
+    const prefix = `${within ? 'within_bank' : 'other_bank'}_${slug}_${month}`;
+    if (format === 'xlsx') {
+        downloadExcelWorkbook(headers, rows, `${prefix}.xlsx`, (group.name || 'Company').slice(0, 31));
+    } else if (format === 'csv') {
+        downloadBlob([headers.join(','), ...rows.map(row => row.map(accountSummaryCsvValue).join(','))].join('\n'), `${prefix}.csv`, 'text/csv');
+    } else if (format === 'txt') {
+        const clean = value => String(value ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+        const widths = headers.map((h, i) => Math.max(h.length, ...rows.map(row => clean(row[i]).length)));
+        const formatRow = row => '| ' + row.map((v, i) => clean(v).padEnd(widths[i])).join(' | ') + ' |';
+        const divider = '+-' + widths.map(width => '-'.repeat(width)).join('-+-') + '-+';
+        downloadBlob('\uFEFF' + [`${group.name} — ${within ? 'WITHIN BANK' : 'OTHER BANK'} — ${month}`, divider, formatRow(headers), divider, ...rows.map(formatRow), divider].join('\r\n'), `${prefix}.txt`, 'text/plain;charset=utf-8');
+    } else if (format === 'pdf') {
+        const table = `<h2>${escapeHtml(group.name)} — ${within ? 'Within Bank' : 'Other Bank'} Account Summary (${month})</h2><table><thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(v => `<td>${escapeHtml(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+        const win = window.open('', '_blank');
+        if (!win) { alert('Allow pop-ups to print this summary.'); return; }
+        win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(prefix)}</title><style>@page{size:A4 landscape;margin:10mm}body{font:10px Arial;color:#111}h2{font-size:15px}table{width:100%;border-collapse:collapse;table-layout:auto}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}th,td{border:1px solid #555;padding:4px;text-align:left;overflow-wrap:anywhere}th{background:#e9eef3}</style></head><body>${table}<script>window.onload=()=>window.print()<\/script></body></html>`);
+        win.document.close();
+    }
+}
+document.getElementById('companyAccountTables').addEventListener('click', event => {
+    const button = event.target.closest('[data-account-export]');
+    if (button) exportCompanyAccount(button.dataset.companyId, button.dataset.type, button.dataset.format);
+});
+$('showAccountSummary').onclick = renderAccountSummary;
 
 async function renderAccountSummary() {
 
@@ -3473,16 +3539,8 @@ async function renderAccountSummary() {
         return;
     }
 
-    const tbody =
-        document.querySelector('#accountSummaryTable tbody');
-    const withinTbody =
-        document.querySelector('#withinBankSummaryTable tbody');
-
-    tbody.innerHTML =
-        `<tr>
-            <td colspan="10">Loading...</td>
-         </tr>`;
-    withinTbody.innerHTML = `<tr><td colspan="5">Loading...</td></tr>`;
+    const host = document.getElementById('companyAccountTables');
+    host.innerHTML = '<p>Loading account summaries…</p>';
 
     const labs = await fetchAllLabours();
 
@@ -3524,10 +3582,10 @@ async function renderAccountSummary() {
             (a.lab.name || '').localeCompare(b.lab.name || '');
     });
 
-    tbody.innerHTML = '';
-    withinTbody.innerHTML = '';
+    host.innerHTML = '';
     accountSummaryExportRows = [];
     withinBankExportRows = [];
+    accountSummaryCompanyRows = new Map();
 
     let sno = 1;
     let withinSno = 1;
@@ -3544,28 +3602,20 @@ async function renderAccountSummary() {
 
         const holderName = lab.holderName || '';
 
+        const companyName = lab.companyName || 'Unassigned';
+        const companyId = lab.companyId || lab.companyCode || companyName;
+        if (!accountSummaryCompanyRows.has(companyId)) accountSummaryCompanyRows.set(companyId, {
+            id: companyId, name: companyName, otherRows: [], withinRows: []
+        });
+        const companyGroup = accountSummaryCompanyRows.get(companyId);
         if (item.accountType === 'Within Bank') {
             withinBankTotal += salaryAmt;
             const withinRow = [
                 lab.accountNo || '', holderName, withinSno++, salaryAmt.toFixed(2), ''
             ];
             withinBankExportRows.push(withinRow);
+            companyGroup.withinRows.push(withinRow);
 
-            const withinTr = document.createElement('tr');
-            withinRow.forEach((value, index) => {
-                const td = document.createElement('td');
-                if (index === 1) {
-                    td.innerHTML = `<div>${escapeHtml(holderName)}</div><div class="small muted">Labour: ${escapeHtml(lab.name || '')}</div>`;
-                } else {
-                    td.textContent = value;
-                }
-                if (index === 3) {
-                    td.style.textAlign = 'right';
-                    td.style.fontWeight = 'bold';
-                }
-                withinTr.appendChild(td);
-            });
-            withinTbody.appendChild(withinTr);
             return;
         }
 
@@ -3577,37 +3627,40 @@ async function renderAccountSummary() {
             lab.mobileNo || '', rowNumber
         ];
         accountSummaryExportRows.push(row);
-
-        const tr = document.createElement('tr');
-        row.forEach((value, index) => {
-            const td = document.createElement('td');
-            if (index === 5) {
-                // Keep the master name visible under Party Name, while retaining the account holder name first.
-                td.innerHTML = `<div>${escapeHtml(holderName)}</div><div class="small muted">Labour: ${escapeHtml(lab.name || '')}</div>`;
-            } else {
-                td.textContent = value;
-            }
-            if (index === 2) {
-                td.style.textAlign = 'right';
-                td.style.fontWeight = 'bold';
-            }
-            tr.appendChild(td);
-        });
-        tbody.appendChild(tr);
+        companyGroup.otherRows.push(row);
 
     });
-
-    if (sno === 1) {
-
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="10">
-                    No account-payment salary records found
-                </td>
-            </tr>
-        `;
-
-    }
+    const exportButtons = (id, type) => ['xlsx','csv','pdf','txt'].map(format =>
+        `<button data-account-export data-company-id="${escapeHtml(id)}" data-type="${type}" data-format="${format}">Export ${format.toUpperCase()}</button>`
+    ).join(' ');
+    if (!accountSummaryCompanyRows.size) host.innerHTML = '<p>No account-payment salary records found.</p>';
+    [...accountSummaryCompanyRows.values()].forEach(group => {
+        const panel = document.createElement('section');
+        panel.className = 'card company-account-panel';
+        panel.style.cssText = 'margin:12px 0;padding:12px;';
+        panel.innerHTML = `<h3>${escapeHtml(group.name)}</h3>
+          <h4>Other Bank Account Summary</h4><div class="account-export-actions">${exportButtons(group.id, 'other')}</div>
+          <div class="table-wrap"><table><thead><tr>${ACCOUNT_SUMMARY_HEADERS.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
+          <h4>Within Bank Account Summary</h4><div class="account-export-actions">${exportButtons(group.id, 'within')}</div>
+          <div class="table-wrap"><table><thead><tr>${WITHIN_BANK_HEADERS.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`;
+        const bodies = panel.querySelectorAll('tbody');
+        const appendRows = (tbody, values, nameIndex) => values.forEach(row => {
+            const tr = document.createElement('tr');
+            row.forEach((value, index) => {
+                const td = document.createElement('td');
+                if (index === nameIndex) td.innerHTML = `<div>${escapeHtml(value)}</div>`;
+                else td.textContent = value;
+                if ((nameIndex === 5 && index === 2) || (nameIndex === 1 && index === 3)) { td.style.textAlign = 'right'; td.style.fontWeight = 'bold'; }
+                tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+        });
+        appendRows(bodies[0], group.otherRows, 5);
+        appendRows(bodies[1], group.withinRows, 1);
+        if (!group.otherRows.length) bodies[0].innerHTML = `<tr><td colspan="10">No other-bank records</td></tr>`;
+        if (!group.withinRows.length) bodies[1].innerHTML = `<tr><td colspan="5">No within-bank records</td></tr>`;
+        host.appendChild(panel);
+    });
 
     $('accountTotalBox').innerHTML =
         `OTHER BANK TOTAL : ₹ ${otherBankTotal.toFixed(2)} &nbsp; | &nbsp; WITHIN BANK TOTAL : ₹ ${withinBankTotal.toFixed(2)}`;
