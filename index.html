@@ -511,7 +511,8 @@ table thead th.sticky-check{
 
   <div class="card hidden" id="labourModal">
     <h3 id="labourModalTitle">Add Labour</h3>
-    <label>User ID</label><input id="modalUserId"><br>
+    <label>User ID (leave blank until assigned)</label><input id="modalUserId" placeholder="Leave blank for temporary labour"><br>
+    <div class="small muted" style="margin:2px 0 8px">A temporary labour will appear in Attendance by name. Later, edit this labour and enter the permanent User ID to keep the saved attendance.</div>
     <label>Name</label><input id="modalName"><br>
     <label>Password</label><input id="modalPwd"><br>
     <label>Rate per shift (₹)</label><input id="modalRate" type="number" min="0" step="0.01"><br>
@@ -815,6 +816,7 @@ async function saveLabourToFirestore(lab) {
     await ref.set({
       id: labourId,
       labourId,
+      isTemporary: Boolean(lab.isTemporary),
       name: lab.name || '',
       password: lab.password || '',
       rate: Number(lab.rate) || 0,
@@ -849,6 +851,7 @@ async function saveLabourToFirestore(lab) {
     await ref.set({
     id: labourId,
     labourId,
+    isTemporary: Boolean(lab.isTemporary),
     name: lab.name || '',
     password: lab.password || '',
     rate: Number(lab.rate) || 0,
@@ -865,9 +868,7 @@ async function saveLabourToFirestore(lab) {
 
     status: 'active',
 
-    activeFrom:
-        $('ownerMonth').value ||
-        new Date().toISOString().slice(0,7),
+    activeFrom: lab.activeFrom || $('ownerMonth').value || new Date().toISOString().slice(0,7),
 
     inactiveFrom: null,
 
@@ -879,6 +880,58 @@ async function saveLabourToFirestore(lab) {
 
 });
   }
+}
+
+async function migrateTemporaryAttendance(oldLabourId, newLabourId) {
+  const snapshot = await db.collection('attendance').get();
+  const oldPrefix = `${oldLabourId}_`;
+  const oldDocs = snapshot.docs.filter(doc => doc.id.startsWith(oldPrefix));
+  const migrations = [];
+  for (const oldDoc of oldDocs) {
+    const month = oldDoc.id.slice(oldPrefix.length);
+    if (!/^\d{4}-\d{2}$/.test(month)) continue;
+    const newRef = db.collection('attendance').doc(`${newLabourId}_${month}`);
+    const newDoc = await newRef.get();
+    const oldData = oldDoc.data() || {};
+    const newData = newDoc.exists ? (newDoc.data() || {}) : {};
+    const mergedShifts = { ...(oldData.shifts || {}) };
+    Object.entries(newData.shifts || {}).forEach(([day, existingValue]) => {
+      if (!Object.prototype.hasOwnProperty.call(mergedShifts, day)) {
+        mergedShifts[day] = existingValue;
+        return;
+      }
+      const temporaryValue = Number(mergedShifts[day]);
+      const permanentValue = Number(existingValue);
+      if (Number.isFinite(temporaryValue) && Number.isFinite(permanentValue) && (temporaryValue > 0 || permanentValue > 0)) {
+        // Preserve recorded work if the other record contains only a default zero.
+        // If both have work on the same day, count that date once using the larger shift.
+        mergedShifts[day] = Math.max(temporaryValue, permanentValue);
+      } else {
+        mergedShifts[day] = existingValue;
+      }
+    });
+    migrations.push({ oldRef: oldDoc.ref, newRef, data: {
+      ...oldData,
+      ...newData,
+      shifts: mergedShifts,
+      rate: newData.rate ?? oldData.rate ?? null,
+      labourId: newLabourId,
+      migratedFromTemporary: oldLabourId
+    }});
+  }
+
+  // Copy all days first. Remove temporary records only after every copy is saved.
+  for (let i = 0; i < migrations.length; i += 400) {
+    const batch = db.batch();
+    migrations.slice(i, i + 400).forEach(item => batch.set(item.newRef, item.data, { merge: true }));
+    await batch.commit();
+  }
+  for (let i = 0; i < migrations.length; i += 400) {
+    const batch = db.batch();
+    migrations.slice(i, i + 400).forEach(item => batch.delete(item.oldRef));
+    await batch.commit();
+  }
+  return migrations.length;
 }
 
 async function deleteLabourFromFirestore(id){
@@ -1135,6 +1188,7 @@ async function generateOwnerTable(scrollToTop = true){
 
   html += '<th>Total</th><th>Actions</th></tr></thead><tbody>';
   labs.forEach((l,i)=>{
+    const displayId = l.isTemporary ? 'TEMP' : l.id;
     const rec = attMap[l.id] || {shifts:{}, rate:l.rate};
     let total = 0;
    html += `
@@ -1149,7 +1203,7 @@ async function generateOwnerTable(scrollToTop = true){
          data-name="${l.name}">
 </td>
   <td class="sticky-name">
-    ${l.id} - ${l.name}
+    ${displayId} - ${l.name}${l.isTemporary ? ' <span class="small muted">(temporary)</span>' : ''}
   </td>
   <td class="pf-number-column">${l.pfNo || ''}</td>
   <td class="company-name-column">${escapeHtml(l.companyName || '')}</td>
@@ -1287,8 +1341,9 @@ document.addEventListener('keydown', event => {
       activeElement.matches('input, textarea, select') ||
       activeElement.isContentEditable
     );
+    const focusedAttendanceCell = activeElement?.matches('.attCell');
     const addLabourButton = $('addLabour');
-    if (!editingText && addLabourButton && !addLabourButton.disabled) {
+    if ((!editingText || focusedAttendanceCell) && addLabourButton && !addLabourButton.disabled) {
       event.preventDefault();
       addLabourButton.click();
     }
@@ -2499,8 +2554,9 @@ async function renderLabourList(){
   // Build table rows as draggable when reorder is enabled.
   let html = '<table id="labourTable"><thead><tr><th>S.No</th><th>User ID</th><th>Name</th><th>PF No</th><th>Co</th><th>Rate/shift</th><th>Payment Mode</th><th>Actions</th></tr></thead><tbody>';
   labs.forEach((l,i)=>{
+    const displayId = l.isTemporary ? 'TEMP' : l.id;
     // add draggable-row class only if reorderEnabled is true (we will toggle later)
-    html += `<tr class="lab-row draggable-row" data-id="${l.id}" draggable="false"><td class="lab-sno">${i+1}</td><td>${escapeHtml(l.id)}</td><td class="left">${escapeHtml(l.name)}</td><td>${escapeHtml(l.pfNo || '')}</td><td class="company-name-column">${escapeHtml(l.companyName || '')}</td><td>₹${Number(l.rate).toFixed(2)}</td><td>${escapeHtml(l.paymentMode || 'Cash')}</td><td><button onclick="openEditLabour('${l.id}')">Edit</button> <button onclick="deleteLabour('${l.id}')">Delete</button></td></tr>`;
+    html += `<tr class="lab-row draggable-row" data-id="${l.id}" draggable="false"><td class="lab-sno">${i+1}</td><td>${escapeHtml(displayId)}</td><td class="left">${escapeHtml(l.name)}${l.isTemporary ? ' <span class="small muted">(temporary)</span>' : ''}</td><td>${escapeHtml(l.pfNo || '')}</td><td class="company-name-column">${escapeHtml(l.companyName || '')}</td><td>₹${Number(l.rate).toFixed(2)}</td><td>${escapeHtml(l.paymentMode || 'Cash')}</td><td><button onclick="openEditLabour('${l.id}')">Edit</button> <button onclick="deleteLabour('${l.id}')">Delete</button></td></tr>`;
   });
   html += '</tbody></table>';
   $('labourList').innerHTML = html;
@@ -2647,8 +2703,33 @@ const rows = document.querySelectorAll('#labourList tr.lab-row');
 };
 
 
-/* modal and CRUD unchanged */
-$('addLabour').onclick = ()=> openLabourModal();
+async function saveAttendanceSilentlyBeforeAddingLabour() {
+  if (!isOwnerSignedIn()) return;
+  const month = $('ownerMonth').value;
+  const rows = document.querySelectorAll('#ownerTable tbody tr[data-id]');
+  if (!month || !rows.length) return;
+  const toSave = {};
+  rows.forEach(tr => {
+    const id = tr.dataset.id;
+    const shifts = {};
+    tr.querySelectorAll('.attCell').forEach(cell => {
+      const value = cell.value.trim().toUpperCase();
+      shifts[cell.dataset.day] = value === 'A' ? 0 : (Number(value) || 0);
+    });
+    toSave[`${id}_${month}`] = { shifts, rate: Number(getRateForLabour(id)) || null };
+  });
+  if (Object.keys(toSave).length) await saveAttendanceForMonth(toSave);
+}
+
+/* Save current attendance silently before Add Labour reloads the roster. */
+$('addLabour').onclick = async ()=> {
+  try {
+    await saveAttendanceSilentlyBeforeAddingLabour();
+    openLabourModal();
+  } catch (error) {
+    alert('Attendance could not be saved, so Add Labour was not opened. Please try Save Shifts first. ' + error.message);
+  }
+};
 
 function toggleBankFields(){
   const paymentMode = $('modalPayMode').value;
@@ -2757,7 +2838,7 @@ function openLabourModal(editId){
   if(editId){
     fetchLabourById(editId).then(lab=>{
       $('labourModalTitle').textContent = 'Edit Labour';
-      $('modalUserId').value = lab.id; $('modalName').value = lab.name; $('modalPwd').value = lab.password; $('modalRate').value = lab.rate;
+      $('modalUserId').value = lab.isTemporary ? '' : lab.id; $('modalName').value = lab.name; $('modalPwd').value = lab.password; $('modalRate').value = lab.rate;
       $('modalPFNo').value = lab.pfNo || '';
       loadCompanies(lab.companyId || '');
       $('modalPayMode').value = lab.paymentMode || 'Cash';
@@ -2794,13 +2875,63 @@ $('modalBankName').value = '';
 function openEditLabour(id){ openLabourModal(id); }
 $('cancelLabourBtn').onclick = ()=> { $('labourModal').classList.add('hidden'); scrollToTop(); };
 
+function askToMergeDuplicateLabourId(userId, existingName, temporaryName) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.48);display:flex;align-items:center;justify-content:center;padding:18px';
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.style.cssText = 'max-width:520px;width:100%;background:#fff;border-radius:12px;padding:20px;box-shadow:0 12px 40px rgba(0,0,0,.28);font:16px Arial,sans-serif;color:#17212b';
+    const heading = document.createElement('h3');
+    heading.textContent = 'User ID already in use';
+    heading.style.marginTop = '0';
+    const message = document.createElement('p');
+    message.textContent = `Temporary labour: ${temporaryName || 'Unknown name'}. Existing labour: ${existingName || 'Unknown name'} (User ID ${userId}). Ignore the duplicate-ID warning and merge the temporary labour's attendance into ${existingName || 'the existing labour'}? Attendance on a date already recorded for the existing ID will keep the larger shift. The existing labour profile will stay unchanged.`;
+    const warning = document.createElement('p');
+    warning.textContent = 'Choose Ignore & Merge only if both records are for the same person. This can combine attendance for two different people.';
+    warning.style.cssText = 'color:#9a3412;font-weight:600';
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;justify-content:flex-end;gap:10px;margin-top:18px';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    const merge = document.createElement('button');
+    merge.type = 'button';
+    merge.textContent = 'Ignore & Merge Attendance';
+    merge.style.cssText = 'background:#b42318;color:#fff;border:0;border-radius:6px;padding:9px 12px;font-weight:600';
+    const finish = value => { document.removeEventListener('keydown', onKeyDown); overlay.remove(); resolve(value); };
+    const onKeyDown = event => { if (event.key === 'Escape') finish(false); };
+    cancel.onclick = () => finish(false);
+    merge.onclick = () => finish(true);
+    overlay.addEventListener('click', event => { if (event.target === overlay) finish(false); });
+    actions.append(cancel, merge);
+    dialog.append(heading, message, warning, actions);
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+    document.addEventListener('keydown', onKeyDown);
+    cancel.focus();
+  });
+}
+
 $('saveLabourBtn').onclick = async ()=>{
   if(!isOwnerSignedIn()){
     alert('Owner login required');
     return;
   }
 
-  const id = $('modalUserId').value.trim();
+  const enteredId = $('modalUserId').value.trim();
+  const editingId = $('labourModal').dataset.edit || '';
+  const existingRecord = editingId ? await fetchLabourById(editingId) : null;
+  const addingTemporary = !editingId && !enteredId;
+  const keepingTemporary = Boolean(existingRecord?.isTemporary && !enteredId);
+  if (editingId && !existingRecord) { alert('Could not find this labour record. Reload the list and try again.'); return; }
+  if (!enteredId && !addingTemporary && !keepingTemporary) {
+    alert('Enter the User ID for this labour. You can leave it blank only for a new temporary labour.');
+    return;
+  }
+  const id = enteredId || (keepingTemporary ? editingId : `TEMP_${Date.now()}_${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
+  const isPromotingTemporary = Boolean(existingRecord?.isTemporary && enteredId && enteredId !== editingId);
   const name = $('modalName').value.trim();
   const pwd = $('modalPwd').value.trim();
   const rate = Number($('modalRate').value) || 0;
@@ -2814,8 +2945,8 @@ const bankName = $('modalBankName').value.trim();
 const branch = $('modalBranch').value.trim();
 const company = companyList.find(item => item.id === $('modalCompany').value);
 
-  if(!id || !name){
-    alert('User ID and Name are required');
+  if(!name){
+    alert('Name is required');
     return;
   }
 
@@ -2826,6 +2957,7 @@ const company = companyList.find(item => item.id === $('modalCompany').value);
 
 const lab = {
    id,
+   isTemporary: addingTemporary || keepingTemporary,
    name,
    password: pwd,
    rate,
@@ -2843,7 +2975,7 @@ const lab = {
    branch,
 
    status: 'active',
-   activeFrom: currentMonth,
+   activeFrom: existingRecord?.activeFrom || currentMonth,
    inactiveFrom: null
 };// ✅ FIND LAST ORDER AND APPEND NEW LABOUR AT END
 const existing = await fetchAllLabours();
@@ -2851,16 +2983,53 @@ const maxOrder = existing.length
   ? Math.max(...existing.map(l => l.order ?? 0))
   : 0;
 
-lab.order = maxOrder + 1; // 👈 NEW LABOUR ALWAYS LAST
+lab.order = existingRecord?.order ?? (maxOrder + 1); // Keep position when editing
 
 
-  await saveLabourToFirestore(lab);
+  try {
+    if (isPromotingTemporary) {
+      const duplicateId = await fetchLabourById(enteredId);
+      if (duplicateId) {
+        const mergeConfirmed = await askToMergeDuplicateLabourId(enteredId, duplicateId.name, name);
+        if (!mergeConfirmed) return;
+        const movedMonths = await migrateTemporaryAttendance(editingId, enteredId);
+        if (duplicateId.status === 'inactive') {
+          const rejoinMonth = currentMonth;
+          await db.collection('labours').doc(enteredId).set({
+            status: 'active',
+            activeFrom: rejoinMonth,
+            inactiveFrom: null
+          }, { merge: true });
+          await db.collection('labours').doc(enteredId)
+            .collection('employmentHistory').doc(`rejoined_${rejoinMonth}`).set({
+              event: 'rejoined',
+              month: rejoinMonth,
+              recordedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+        }
+        await db.collection('labours').doc(editingId).delete();
+        alert(duplicateId.status === 'inactive'
+          ? `Attendance from ${movedMonths} saved month(s) was merged into ${duplicateId.name || enteredId}. The labour was reactivated from ${currentMonth}; earlier attendance was kept.`
+          : `Attendance from ${movedMonths} saved month(s) was merged into existing ID ${enteredId}. The existing labour profile was kept.`);
+      } else {
+        await saveLabourToFirestore(lab);
+        const movedMonths = await migrateTemporaryAttendance(editingId, enteredId);
+        await db.collection('labours').doc(editingId).delete();
+        alert(`User ID assigned. Attendance from ${movedMonths} saved month(s) has been moved to ${enteredId}.`);
+      }
+    } else {
+      await saveLabourToFirestore(lab);
+      alert(addingTemporary ? 'Temporary labour saved. Attendance will stay under this name until you assign a User ID.' : 'Labour saved for this month onwards');
+    }
+  } catch (error) {
+    alert('Could not save labour or move attendance: ' + error.message + '. The temporary record has been kept so its attendance is not lost.');
+    return;
+  }
 
   $('labourModal').classList.add('hidden');
   await renderLabourList();
   await generateOwnerTable();
 
-  alert('Labour saved for this month onwards');
 };document.addEventListener('click', async (e) => {
 
   if (e.target.id !== 'deleteSelectedLabours') return;
