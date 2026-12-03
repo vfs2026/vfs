@@ -1828,6 +1828,7 @@ const payload = {
   paymentMode: tr.querySelector('.sal-paymentMode')?.value || '',
 
   excludeFromExport: tr.querySelector('.sal-exclude')?.checked || false,
+  excludeOverride: tr.dataset.excludeOverride === 'true',
   remarks,
 
   savedAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -1994,6 +1995,7 @@ function recalcSalaryTotals() {
 tr.dataset.id = l.id;
 tr.dataset.companyCode = l.companyCode || '';
 tr.dataset.companyName = l.companyName || '';
+tr.dataset.excludeOverride = saved.excludeOverride === true ? 'true' : 'false';
 tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
    tr.innerHTML = `
 <td class="sticky-id">${i+1}</td>
@@ -2108,7 +2110,10 @@ tbody.appendChild(tr);
 // 🔁 Recalculate totals when Exclude checkbox is toggled
 const excludeBox = tr.querySelector('.sal-exclude');
 if (excludeBox) {
-  excludeBox.addEventListener('change', recalcSalaryTotals);
+  excludeBox.addEventListener('change', () => {
+    tr.dataset.excludeOverride = 'true';
+    recalcSalaryTotals();
+  });
 }
 
 // --- ADD THIS BLOCK TO JUMP TO SEARCH BOX ---
@@ -2212,14 +2217,14 @@ const calcPaid = totalAmt - deductions + bonus;
   if(totalAmtInp) totalAmtInp.value = Number(totalAmt).toFixed(2);
 
   const paidInp = row.querySelector('.sal-paid');
+  const calculatedPaidSalary = Math.round(calcPaid);
   if(paidInp){
- paidInp.value = Math.round(calcPaid);}
-  // Automatically exclude workers with fewer than 5 shifts, or with zero/negative
-  // salaries, from exports and Account Summary.
-  // A positive salary is not auto-unchecked, so an owner's manual exclusion is preserved.
+ paidInp.value = calculatedPaidSalary;}
+  // Salary Sheet auto-exclusion is based only on paid salary below ₹1,000.
+  // No-work deactivation is handled separately in Manage Labours.
   const excludeBox = row.querySelector('.sal-exclude');
-  if (excludeBox && (totalShift < 5 || calcPaid <= 0)) {
-    excludeBox.checked = true;
+  if (excludeBox && row.dataset.excludeOverride !== 'true') {
+    excludeBox.checked = calculatedPaidSalary < 1000;
   }
 
   // ensure amtPerShift remains nicely formatted
