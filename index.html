@@ -700,6 +700,20 @@ $('labourLogout').onclick = ()=> location.reload();
 
 /* ========== Firestore helper functions ========== */
 
+// Run many Firestore reads in parallel without opening an unbounded burst of requests.
+async function mapWithConcurrency(items, limit, mapper) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await mapper(items[index], index);
+    }
+  }));
+  return results;
+}
+
 /* Labours collection: doc id = labour id
    NOTE: we fetch all docs and sort client-side by 'order' (if present) or 'createdAt' */
 async function fetchAllLabours(){
@@ -1099,7 +1113,7 @@ const tabContentMap = {
    bonus: $('bonusTabContent')
 };
 let attendanceCellsCountedAfterReset = null;
-function switchTab(tabName) {
+function switchTab(tabName, renderContent = true) {
     // 1. Hide all content and remove active class from all buttons
     document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
@@ -1113,6 +1127,7 @@ function switchTab(tabName) {
         button.classList.add('active');
         if (tabName === 'attendance') attendanceCellsCountedAfterReset = null;
         // 3. Trigger initial load/render logic for the tab if necessary
+       if (!renderContent) return;
        if (tabName === 'attendance') {
 
     generateOwnerTable(false);
@@ -1156,7 +1171,7 @@ async function initOwnerView(){
   await renderLabourList();
 
   // Start on the attendance tab
-  switchTab('attendance'); 
+  switchTab('attendance', false);
   // Generate the table now that the month is set
   await generateOwnerTable(); 
 
@@ -1175,11 +1190,11 @@ async function generateOwnerTable(scrollToTop = true){
   const days = getDays(month);
   const labs = await fetchAllLabours();
   const attMap = {};
-  await Promise.all(labs.map(async l => {
+  await mapWithConcurrency(labs, 20, async l => {
     const key = `${l.id}_${month}`;
     const d = await db.collection('attendance').doc(key).get();
     attMap[l.id] = d.exists ? d.data() : {shifts:{}, rate: l.rate};
-  }));
+  });
  let html = '<table id="ownerTable"><thead><tr><th class="sticky-id">S.No</th><th class="sticky-check">✓</th><th class="sticky-name">User ID - Name</th><th class="pf-number-column">PF No</th><th class="company-name-column">Company</th>';
   days.forEach(d => {
   const isSunday = new Date(`${month}-${String(d).padStart(2,'0')}`).getDay() === 0;
@@ -1891,11 +1906,18 @@ let totalAc = 0;
 let totalWithinAc = 0;
 let totalCash = 0;
 
+  const salaryData = await mapWithConcurrency(labs, 20, async labour => {
+    const [attendance, saved] = await Promise.all([
+      fetchAttendance(labour.id, month),
+      fetchSalary(labour.id, month)
+    ]);
+    return { attendance, saved: saved || {} };
+  });
+
   for(let i=0;i<labs.length;i++){
     const l = labs[i];
-    const att = await fetchAttendance(l.id, month);
+    const { attendance: att, saved } = salaryData[i];
     const totalShift = Object.values(att.shifts || {}).reduce((s,v)=> s + (Number(v)||0), 0);
-    const saved = await fetchSalary(l.id, month) || {};
 
 
 const amtPerShift = Number(saved.amtPerShift ?? l.rate ?? 0);
@@ -2460,32 +2482,48 @@ async function exportSalaryPDF(){
   ]);
   if(rows.length === 0){ alert('No salary data'); return; }
 
-  const columns = [8,15,15,68,14,12,16,16,12,10,10,12,12,12,12,17,16];
-  const colgroup = `<colgroup>${columns.map(width => `<col style="width:${(width / 277 * 100).toFixed(4)}%">`).join('')}</colgroup>`;
-  const headerRow = `<tr>${['S.No','ID','PF No','Name','Amt','Shift','Total','Advance','Mess','U/F','P/F','Debit','JVC','Other','Bonus','Paid','Mode'].map(label => `<th>${label}</th>`).join('')}</tr>`;
+  const columns = [8,15,15,54,14,12,16,16,12,10,10,12,12,12,17,16];
+  const colgroup = `<colgroup>${columns.map(width => `<col style="width:${(width / 251 * 100).toFixed(4)}%">`).join('')}</colgroup>`;
+  const headerRow = `<tr>${['S.No','ID','PF No','Name','Amt','Shift','Total','Advance','Mess','U/F','P/F','Debit','JVC','Bonus','Paid','Mode'].map(label => `<th>${label}</th>`).join('')}</tr>`;
   const renderSalaryRow = r => `<tr>
     <td>${r.sno}</td><td>${r.id}</td><td>${r.pfNo}</td><td class="name-cell">${r.name}</td>
     <td>${r.amtPerShift}</td><td>${r.totalShift}</td><td>${r.totalAmt}</td><td>${r.monthlyAdvance}</td>
     <td>${r.mess}</td><td>${r.uf}</td><td>${r.pf}</td><td>${r.debit}</td><td>${r.jvc}</td>
-    <td>${r.other}</td><td>${r.bonus}</td><td><strong>${r.paidSalary}</strong></td><td>${r.paymentMode}</td>
+    <td>${r.bonus}</td><td><strong>${r.paidSalary}</strong></td><td>${r.paymentMode}</td>
   </tr>`;
 
   const nonEmptySections = sections.filter(section => section.rows.length);
-  const grandTotal = rows.reduce((sum, r) => sum + (Number(r.paidSalary) || 0), 0);
+  const totalFields = ['amtPerShift','totalShift','totalAmt','monthlyAdvance','mess','uf','pf','debit','jvc','bonus','paidSalary'];
+  const sumField = (list, field) => list.reduce((sum, r) => sum + (Number(r[field]) || 0), 0);
+  const renderTotalRow = (label, list, rowClass = 'company-total') => `<tr class="${rowClass}">
+    <td></td><td></td><td></td><td class="name-cell">${escapeHtml(label)}</td>
+    ${totalFields.map(field => `<td>${sumField(list, field).toFixed(2)}</td>`).join('')}<td></td>
+  </tr>`;
 
-  const sectionMarkup = nonEmptySections.map((section, index) => {
+  const sectionMarkup = nonEmptySections.map(section => {
     const sectionTotal = section.rows.reduce((sum, r) => sum + (Number(r.paidSalary) || 0), 0);
-    const subtotal = `<tr class="subtotal"><td colspan="15">${section.title} TOTAL</td><td colspan="2">₹ ${sectionTotal.toFixed(2)}</td></tr>`;
-    const grand = index === nonEmptySections.length - 1 ? `<tr class="grand-total"><td colspan="15">GRAND TOTAL</td><td colspan="2">₹ ${grandTotal.toFixed(2)}</td></tr>` : '';
+    const subtotal = `<tr class="subtotal"><td colspan="14">${section.title} TOTAL</td><td colspan="2">₹ ${sectionTotal.toFixed(2)}</td></tr>`;
     return `<section class="salary-pdf-section">
       <table class="salary-pdf-table">${colgroup}<thead>
-        <tr class="section-header"><th colspan="17">${section.title}</th></tr>
+        <tr class="section-header"><th colspan="16">${section.title}</th></tr>
         ${headerRow}
       </thead><tbody>
-        ${section.rows.map(renderSalaryRow).join('')}${subtotal}${grand}
+        ${section.rows.map(renderSalaryRow).join('')}${subtotal}
       </tbody></table>
     </section>`;
   }).join('');
+  const companyTotals = companies.map(company => ({
+    name: company,
+    rows: rows.filter(r => (r.companyName || 'Unassigned') === company)
+  }));
+  const summaryRows = companyTotals.map(company => renderTotalRow(`${company.name} TOTAL`, company.rows)).join('') +
+    renderTotalRow('GRAND TOTAL', rows, 'grand-total');
+  const totalsMarkup = `<section class="salary-pdf-section salary-pdf-totals">
+    <table class="salary-pdf-table">${colgroup}<thead>
+      <tr class="section-header"><th colspan="16">COMPANY TOTALS</th></tr>
+      ${headerRow}
+    </thead><tbody>${summaryRows}</tbody></table>
+  </section>`;
   const element = document.createElement('div');
   element.style.cssText = 'display:block;width:287mm;margin:0;padding:0;background:#fff;';
   element.innerHTML = `<style>
@@ -2502,13 +2540,16 @@ async function exportSalaryPDF(){
     .salary-pdf-table .name-cell{text-align:left;padding-left:4px}
     .salary-pdf-table .section-header th{background:#f2f5f7;font-weight:bold;text-align:left;padding:4px}
     .salary-pdf-table .subtotal td,.salary-pdf-table .grand-total td{text-align:right;font-weight:bold;background:#f7f9fa;padding:4px}
-    .salary-pdf-table .grand-total td{border-top:2px solid #455565;font-size:9px}
+    .salary-pdf-table .company-total td{text-align:center;font-weight:bold;background:#f7f9fa;padding:4px}
+    .salary-pdf-table .company-total td,.salary-pdf-table .grand-total td{font-size:10px;padding:5px 2px}
+    .salary-pdf-table .company-total .name-cell,.salary-pdf-table .grand-total .name-cell{text-align:left;font-size:11px}
+    .salary-pdf-table .grand-total td{border-top:2px solid #455565;font-size:10px}
     .statement-footer{border-top:1px solid #c5cdd4;margin-top:3mm;padding-top:1.5mm;text-align:center;font-size:7px;color:#596875}
   </style><header class="statement-heading">
     <h1>VEERANAR FINISHERS</h1>
     <div class="statement-title">MONTHLY SALARY STATEMENT</div>
     <div class="statement-period">${formatMonthName(month)}</div>
-  </header>${sectionMarkup}<footer class="statement-footer">Salary statement · ${formatMonthName(month)}</footer>`;
+  </header>${totalsMarkup}${sectionMarkup}<footer class="statement-footer">Salary statement · ${formatMonthName(month)}</footer>`;
   document.body.appendChild(element);
   try{
     await html2pdf().from(element).set({
@@ -2761,16 +2802,16 @@ async function deactivateLaboursWithNoPreviousMonthWork() {
   const snap = await db.collection('labours').get();
   const batch = db.batch();
   const deactivated = [];
-
-  for (const doc of snap.docs) {
-    const labour = { id: doc.id, ...doc.data() };
-
+  const candidates = snap.docs
+    .map(doc => ({ id: doc.id, ...doc.data() }))
     // Do not process already inactive workers or people who had not joined last month.
-    if (labour.status === 'inactive' || (labour.activeFrom && labour.activeFrom > previousMonth)) {
-      continue;
-    }
+    .filter(labour => labour.status !== 'inactive' && !(labour.activeFrom && labour.activeFrom > previousMonth));
+  const attendanceResults = await mapWithConcurrency(candidates, 20, async labour => ({
+    labour,
+    attendance: await fetchAttendance(labour.id, previousMonth)
+  }));
 
-    const attendance = await fetchAttendance(labour.id, previousMonth);
+  for (const { labour, attendance } of attendanceResults) {
     const workedLastMonth = Object.values(attendance?.shifts || {})
       .some(shift => Number(shift) > 0);
 
@@ -2877,7 +2918,14 @@ $('modalBankName').value = '';
     scrollToElement($('labourModal'));
   }
 }
-function openEditLabour(id){ openLabourModal(id); }
+async function openEditLabour(id){
+  try {
+    await saveAttendanceSilentlyBeforeAddingLabour();
+    openLabourModal(id);
+  } catch (error) {
+    alert('Attendance could not be saved, so Edit Labour was not opened. Please try Save Shifts first. ' + error.message);
+  }
+}
 $('cancelLabourBtn').onclick = ()=> { $('labourModal').classList.add('hidden'); scrollToTop(); };
 
 function askToMergeDuplicateLabourId(userId, existingName, temporaryName) {
@@ -3723,19 +3771,10 @@ async function renderAccountSummary() {
         l.paymentMode === 'A/c' || l.paymentMode === 'Within A/c'
     );
 
-    const data = await Promise.all(
-        accountLabours.map(async lab => {
-
-            const salary =
-                await fetchSalary(lab.id, month);
-
-            return {
-                lab,
-                salary
-            };
-
-        })
-    );
+    const data = await mapWithConcurrency(accountLabours, 20, async lab => ({
+        lab,
+        salary: await fetchSalary(lab.id, month)
+    }));
 
     // Include only account-payment workers whose salary has been saved for this month,
     // and omit records marked Exclude in the Salary Sheet.
