@@ -2578,14 +2578,14 @@ async function exportSalaryPDF(){
 
   const nonEmptySections = sections.filter(section => section.rows.length);
   const totalFields = ['amtPerShift','totalShift','totalAmt','monthlyAdvance','mess','uf','pf','debit','jvc','bonus','paidSalary'];
-  const sumField = (list, field) => list.reduce((sum, r) => sum + (Number(r[field]) || 0), 0);
+  const sumField = (list, field) => list.reduce((sum, r) => { const value = Number(r[field]) || 0; return sum + (value > 0 ? value : 0); }, 0);
   const renderTotalRow = (label, list, rowClass = 'company-total') => `<tr class="${rowClass}">
     <td></td><td></td><td></td><td class="name-cell">${escapeHtml(label)}</td>
     ${totalFields.map(field => `<td>${sumField(list, field).toFixed(2)}</td>`).join('')}<td></td>
   </tr>`;
 
   const sectionMarkup = nonEmptySections.map(section => {
-    const sectionTotal = section.rows.reduce((sum, r) => sum + (Number(r.paidSalary) || 0), 0);
+    const sectionTotal = section.rows.reduce((sum, r) => { const value = Number(r.paidSalary) || 0; return sum + (value > 0 ? value : 0); }, 0);
     const subtotal = `<tr class="subtotal"><td colspan="14">${section.title} TOTAL</td><td colspan="2">₹ ${sectionTotal.toFixed(2)}</td></tr>`;
     return `<section class="salary-pdf-section">
       <table class="salary-pdf-table">${colgroup}<thead>
@@ -4543,7 +4543,7 @@ function applySalaryImportGrid(grid, sourceLabel = 'Excel') {
   const normalizeHeader = value => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   const idNames = new Set(['idno','id','userid','labourid','employeeid','punchingno','punchno']);
   const nameNames = new Set(['name','employeename','labourname','partyname']);
-  const childNames = new Set(['basic','hra','total','pf','esi','canteen','canten','mess','advance','tdslwf','netpay','netsalary','netwages']);
+  const childNames = new Set(['basic','hra','total','pf','esi','advance','tdslwf','netpay','netsalary','netwages']);
   const groupNames = new Set(['earning','earnings','deduction','deductions']);
   const headerIndex = grid.findIndex(row => {
     const labels = row.map(normalizeHeader);
@@ -4575,7 +4575,6 @@ function applySalaryImportGrid(grid, sourceLabel = 'Excel') {
   const columns = {
     pf: findColumn('PF','Deductions PF','Provident Fund','Deductions Provident Fund'),
     esi: findColumn('ESI','Deductions ESI'),
-    mess: findColumn('Mess','Canteen','Canten','Deductions Mess','Deductions Canteen','Deductions Canten'),
     advance: findColumn('Advance','Deductions Advance'),
     tdsLwf: findColumn('TDS LWF','Deductions TDS LWF')
   };
@@ -4600,7 +4599,6 @@ function applySalaryImportGrid(grid, sourceLabel = 'Excel') {
       const inputs = [
         [tr.querySelector('.sal-pf1'), columns.pf],
         [tr.querySelector('.sal-esi'), columns.esi],
-        [tr.querySelector('.sal-mess'), columns.mess],
         [tr.querySelector('.sal-monthlyAdvance'), columns.advance],
         [tr.querySelector('.sal-other'), columns.tdsLwf],
         [tr.querySelector('.sal-jvc'), columns.netSalary]
