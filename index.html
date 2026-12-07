@@ -286,20 +286,15 @@ table thead th.sticky-check{
           <button id="exportShiftXLS">Export XLS</button>
           <button id="exportShiftPDF">Export PDF</button>
         </div>
+        <div style="display:flex;align-items:center;gap:6px;margin:6px 0 0 8px">
+          <label>
+            <input type="checkbox" id="useCustomDate">
+            Use Date
+          </label>
+          <input type="number" id="jumpDate" min="1" max="31" value="1" style="width:60px" title="Date to jump (1–31)">
+        </div>
         <div id="ownerTableWrap" class="table-wrap card"></div>
 </div>
-
-<label style="margin-left:8px">
-  <input type="checkbox" id="useCustomDate">
-  Use Date
-</label>
-<input type="number"
-       id="jumpDate"
-       min="1"
-       max="31"
-       value="1"
-       style="width:60px"
-       title="Date to jump (1–31)">
 
     <div id="advancesTabContent" class="tab-content card hidden">
         <div class="card" id="advancesCard" style="margin-top:0">
@@ -376,7 +371,10 @@ table thead th.sticky-check{
   <button id="exportSalaryCSV">Export CSV</button>
   <button id="exportSalaryXLS">Export XLS</button>
   <button id="exportSalaryPDF">Export PDF</button>
-<input type="file" id="uploadExcel" accept=".xls,.xlsx,image/*">
+<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start">
+  <input type="file" id="uploadExcel" accept=".xls,.xlsx">
+  <a href="https://share.gemini.google/5ozM5JNh6hYv" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:#0b79ff;text-decoration:underline">Convert an image to Excel with Gemini</a>
+</div>
 </div>
 <div id="salaryTotalsBox"
      style="margin-top:8px;margin-bottom:6px;
@@ -4450,6 +4448,90 @@ document.querySelector('#bonusAttendanceTable tbody').addEventListener('click', 
   detailsBox.appendChild(table);
 });
 
+function applySalaryImportGrid(grid, sourceLabel = 'Excel') {
+  const normalizeImportId = value => {
+    const text = String(value ?? '').trim().toUpperCase();
+    if (!text) return '';
+    return /^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, '') : text;
+  };
+  const normalizeHeader = value => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const idNames = new Set(['idno','id','userid','labourid','employeeid','punchingno','punchno']);
+  const nameNames = new Set(['name','employeename','labourname','partyname']);
+  const childNames = new Set(['basic','hra','total','pf','esi','canteen','canten','mess','advance','tdslwf','netpay','netsalary','netwages']);
+  const groupNames = new Set(['earning','earnings','deduction','deductions']);
+  const headerIndex = grid.findIndex(row => {
+    const labels = row.map(normalizeHeader);
+    return labels.some(label => idNames.has(label)) && labels.some(label => nameNames.has(label));
+  });
+  if (headerIndex < 0) throw new Error('Could not find the ID and Name header row.');
+
+  const topHeaders = grid[headerIndex] || [];
+  const possibleSubheaders = grid[headerIndex + 1] || [];
+  const hasSubheaderRow = possibleSubheaders.some(value => childNames.has(normalizeHeader(value)));
+  const subHeaders = hasSubheaderRow ? possibleSubheaders : [];
+  let activeGroup = '';
+  const headers = Array.from({ length: Math.max(topHeaders.length, subHeaders.length) }, (_, index) => {
+    const parent = String(topHeaders[index] ?? '').trim();
+    const parentKey = normalizeHeader(parent);
+    if (groupNames.has(parentKey)) activeGroup = parentKey;
+    else if (parent) activeGroup = '';
+    const child = String(subHeaders[index] ?? '').trim();
+    if (child) return { key: normalizeHeader(`${activeGroup}${child}`), plain: normalizeHeader(child) };
+    return { key: parentKey, plain: parentKey };
+  });
+  const findColumn = (...aliases) => {
+    const wanted = new Set(aliases.map(normalizeHeader));
+    return headers.findIndex(header => wanted.has(header.key) || wanted.has(header.plain));
+  };
+  const idColumn = findColumn('IdNo','ID','User ID','Labour ID','Employee ID','Punching No','Punch No');
+  if (idColumn < 0) throw new Error('Could not identify the ID column.');
+
+  const columns = {
+    pf: findColumn('PF','Deductions PF','Provident Fund','Deductions Provident Fund'),
+    esi: findColumn('ESI','Deductions ESI'),
+    mess: findColumn('Mess','Canteen','Canten','Deductions Mess','Deductions Canteen','Deductions Canten'),
+    advance: findColumn('Advance','Deductions Advance'),
+    tdsLwf: findColumn('TDS LWF','Deductions TDS LWF')
+  };
+  // Fixed positions in this payroll template (Excel coordinates are 1-based).
+  if (grid[1]?.length > 16) columns.pf = 16; // Q2 = PF
+  if (grid[1]?.length > 17) columns.esi = 17; // R2 = ESI
+  if (grid[0]?.length > 22) columns.netSalary = 22; // W1 = Net Salary, imported into JVC as requested
+
+  const salaryRows = Array.from(document.querySelectorAll('#salaryTable tbody tr'));
+  let matchedCount = 0;
+  const firstDataRow = headerIndex + (hasSubheaderRow ? 2 : 1);
+  grid.slice(firstDataRow).forEach(values => {
+    const importId = normalizeImportId(values[idColumn]);
+    if (!importId) return;
+    const userIdMatches = salaryRows.filter(tr => normalizeImportId(tr.dataset.id) === importId);
+    const matchedRows = userIdMatches.length ? userIdMatches : salaryRows.filter(tr =>
+      normalizeImportId(tr.querySelector('.pf-number-column')?.textContent) === importId
+    );
+    if (!matchedRows.length) return;
+    matchedCount += matchedRows.length;
+    matchedRows.forEach(tr => {
+      const inputs = [
+        [tr.querySelector('.sal-pf1'), columns.pf],
+        [tr.querySelector('.sal-esi'), columns.esi],
+        [tr.querySelector('.sal-mess'), columns.mess],
+        [tr.querySelector('.sal-monthlyAdvance'), columns.advance],
+        [tr.querySelector('.sal-other'), columns.tdsLwf],
+        [tr.querySelector('.sal-jvc'), columns.netSalary]
+      ];
+      inputs.forEach(([input, column]) => {
+        if (!input || column < 0) return;
+        const value = values[column];
+        if (value === undefined || value === null || value === '') return;
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
+  });
+  if (!matchedCount) throw new Error(`No ${sourceLabel} rows matched a User ID or PF No in the loaded Salary Sheet.`);
+  return matchedCount;
+}
+
 document.getElementById('uploadExcel').addEventListener('change', async function(e){
 
   const file = e.target.files[0];
@@ -4465,54 +4547,17 @@ document.getElementById('uploadExcel').addEventListener('change', async function
     const reader = new FileReader();
 
     reader.onload = function(evt){
-
-      const data = new Uint8Array(evt.target.result);
-      const workbook = XLSX.read(data,{type:'array'});
-      const sheet = workbook.Sheets[workbook.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(sheet);
-
-      const normalizeImportId = value => {
-        const text = String(value ?? '').trim().toUpperCase();
-        if (!text) return '';
-        // Excel may read an ID with leading zeroes as a number; compare digit-only IDs consistently.
-        return /^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, '') : text;
-      };
-      const getImportValue = (row, ...names) => {
-        const wanted = new Set(names.map(name => name.toLowerCase().replace(/[^a-z0-9]/g, '')));
-        const key = Object.keys(row).find(header => wanted.has(header.toLowerCase().replace(/[^a-z0-9]/g, '')));
-        return key === undefined ? undefined : row[key];
-      };
-
-      rows.forEach(r=>{
-
-        const importId = normalizeImportId(getImportValue(r, 'IdNo', 'ID', 'Id'));
-        if (!importId) return;
-        const pf = getImportValue(r, 'PF', 'PF1');
-        const esi = getImportValue(r, 'ESI');
-        const net = getImportValue(r, 'Net Salary');
-        const salaryRows = Array.from(document.querySelectorAll('#salaryTable tbody tr'));
-
-        // Prefer a User ID match. If none exists, IdNo may identify the labour by PF number.
-        const userIdMatches = salaryRows.filter(tr => normalizeImportId(tr.dataset.id) === importId);
-        const matchedRows = userIdMatches.length ? userIdMatches : salaryRows.filter(tr => {
-          const pfCell = tr.querySelector('.pf-number-column');
-          return normalizeImportId(pfCell?.textContent) === importId;
-        });
-
-        matchedRows.forEach(tr => {
-          const pfInput = tr.querySelector('.sal-pf1');
-          const esiInput = tr.querySelector('.sal-esi');
-          const jvcInput = tr.querySelector('.sal-jvc');
-          if (pfInput && pf !== undefined && pf !== '') pfInput.value = pf;
-          if (esiInput && esi !== undefined && esi !== '') esiInput.value = esi;
-          if (jvcInput && net !== undefined && net !== '') jvcInput.value = net;
-          [pfInput, esiInput, jvcInput].forEach(input => {
-            if (input) input.dispatchEvent(new Event('input', { bubbles: true }));
-          });
-        });
-
-      });
-
+      try {
+        const data = new Uint8Array(evt.target.result);
+        const workbook = XLSX.read(data,{type:'array'});
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: true, blankrows: false });
+        const matchedCount = applySalaryImportGrid(grid, 'Excel');
+        alert(`Imported salary deductions for ${matchedCount} matching labour row(s).`);
+      } catch (error) {
+        console.error('Salary Excel import failed:', error);
+        alert(`Could not read this Excel file: ${error.message || error}`);
+      }
     };
 
     reader.readAsArrayBuffer(file);
@@ -4521,44 +4566,8 @@ document.getElementById('uploadExcel').addEventListener('change', async function
   // --------------------------
   // IMAGE OCR IMPORT
   // --------------------------
-  else if(file.type.startsWith("image/")){
-
-    const result = await Tesseract.recognize(file,'eng');
-    const text = result.data.text;
-console.log(text);
-    const lines = text.split('\n');
-
-    lines.forEach(line=>{
-
-      const parts = line.trim().split(/\s+/);
-
-      if(parts.length >= 3){
-
-        const id = parts[0];
-        const pf = parts[1];
-        const esi = parts[2];
-        const net = parts[3];
-
-        document.querySelectorAll('#salaryTable tbody tr').forEach(tr=>{
-
-          if(tr.dataset.id === id){
-
-            const pfInput = tr.querySelector('.sal-pf1');
-            const esiInput = tr.querySelector('.sal-esi');
-            const jvcInput = tr.querySelector('.sal-jvc');
-
-            if(pfInput) pfInput.value = pf;
-            if(esiInput) esiInput.value = esi;
-            if(jvcInput) jvcInput.value = net;
-
-          }
-
-        });
-
-      }
-
-    });
-
+  else if(file.type.startsWith('image/')){
+    alert('Convert the image to an Excel file with the Gemini link beside Choose File, then upload the downloaded .XLS or .XLSX here.');
   }
 
 });
