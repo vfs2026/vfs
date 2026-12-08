@@ -86,19 +86,19 @@ table thead th.sticky-check{
 
   /* Salary Sheet has no checkbox column. Fixed offsets prevent the sticky
      User ID–Name column from covering the Amount/Shift input. */
-  #salaryTable thead th.sticky-id,
-  #salaryTable tbody td.sticky-id {
+  .salary-company-table thead th.sticky-id,
+  .salary-company-table tbody td.sticky-id {
     min-width:52px;
     width:52px;
   }
-  #salaryTable thead th.sticky-name,
-  #salaryTable tbody td.sticky-name {
+  .salary-company-table thead th.sticky-name,
+  .salary-company-table tbody td.sticky-name {
     left:52px;
     min-width:260px;
     width:260px;
   }
-  #ownerTable .pf-number-column,
-  #salaryTable .pf-number-column {
+  .owner-company-table .pf-number-column,
+  .salary-company-table .pf-number-column {
     min-width: 120px;
     width: 120px;
     white-space: nowrap;
@@ -120,6 +120,10 @@ table thead th.sticky-check{
     border-radius:8px;
     max-height: 70vh; /* Crucial for enabling vertical sticky position */
   }
+  /* Company tables share the tab's outer scroller. Avoid nested vertical
+     scrollports that make the next company's table look like it overlaps. */
+  .company-data-section{min-width:0}
+  .company-data-section .table-wrap{max-height:none;overflow-x:auto;overflow-y:visible}
   
   @media (max-width:1100px){ :root{--sticky-name:160px} }
   .controls{display:flex;gap:8px;align-items:center;margin-bottom:8px}
@@ -321,9 +325,11 @@ table thead th.sticky-check{
       <div><button id="ownerLogout">Sign Out</button></div>
     </div>
     
+   <div id="companyWorkspace" class="company-workspace"></div>
    <div id="tabContainer">
     <button class="tab-btn active" data-tab="attendance">Attendance & Shifts</button>
     <button class="tab-btn" data-tab="salary">Salary Sheet</button>
+    <button class="tab-btn" data-tab="cash">Cash Summary</button>
     <button class="tab-btn" data-tab="account">Account Summary</button>
     <button class="tab-btn" data-tab="bonus">Bonus Report</button>
 </div>
@@ -442,8 +448,7 @@ table thead th.sticky-check{
             gap:20px;">
 </div>
 
-          <div class="table-wrap" style="margin-top:10px">
-            <table id="salaryTable"><thead><tr>
+          <div class="hidden"><table id="salaryTable"><thead><tr>
               <th class="sticky-id">S.No</th><th class="sticky-name">User ID - Name</th><th class="pf-number-column">PF No</th><th class="company-name-column">Company</th>
               <th>Amt/Shift</th><th>Total Shift</th><th>Total Amt</th>
               <th>Monthly Advance</th><th>Mess</th><th>U/F</th>
@@ -456,9 +461,7 @@ table thead th.sticky-check{
 <th>Bonus</th>   <!-- ADD THIS -->
 <th>Payment Mode</th>
 <th>Paid Salary</th><th>Exclude</th><th>Remarks/Sign</th>
-            </tr></thead><tbody></tbody></table>
-          </div>
-          <p class="small muted">Paid = TotalAmt − (MonthlyAdvance + Mess + U/F + P/F + Debit + JVC + Other). Owner may override Paid before saving.</p>
+            </tr></thead><tbody></tbody></table></div><div id="salaryTableWrap" class="company-table-list" style="margin-top:10px"></div><p class="small muted">Paid = TotalAmt − (MonthlyAdvance + Mess + U/F + P/F + Debit + JVC + Other). Owner may override Paid before saving.</p>
         </div>
     </div>
 
@@ -518,6 +521,20 @@ table thead th.sticky-check{
     <div id="bonusCurrentLabours" class="hidden" style="margin-top:12px"></div>
   </div>
 </div>
+
+<div id="cashTabContent" class="tab-content card hidden">
+  <div class="card" style="margin-top:0">
+    <h3>Cash Summary</h3>
+    <div class="controls">
+      <label>Month</label><input type="month" id="cashMonth">
+      <button class="btn" id="showCashSummary">Show Cash Members</button>
+      <div style="flex:1"></div>
+      <button id="printCashCovers">Print Cash Covers</button>
+    </div>
+    <p class="small muted">Includes cash-paid labourers who are not excluded from the salary sheet. Each cover prints on its own 11.4 × 8.5 cm page.</p>
+    <div id="cashSummaryList" class="table-wrap"></div>
+  </div>
+</div>
     
     <div class="card" id="manageLaboursCard" style="margin-top:12px; padding: 14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -571,7 +588,7 @@ table thead th.sticky-check{
     <label>Rate per shift (₹)</label><input id="modalRate" type="number" min="0" step="0.01"><br>
     <label>Company</label>
     <div style="display:flex;gap:6px;align-items:center;margin:4px 0 10px">
-      <select id="modalCompany" style="min-width:180px"><option value="">No company</option></select>
+      <select id="modalCompany" style="min-width:180px" required><option value="" disabled>Choose company (required)</option></select>
       <input id="newCompanyName" type="text" maxlength="40" placeholder="New company name" style="width:170px">
       <button type="button" id="addCompanyBtn">+ Add Company</button>
     </div>
@@ -623,6 +640,23 @@ table thead th.sticky-check{
 <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
 
+<div id="companyHistoryPanel" class="company-history-panel hidden" role="dialog" aria-modal="false" aria-labelledby="companyHistoryTitle">
+  <div class="company-history-heading"><strong id="companyHistoryTitle">Company History</strong><button type="button" id="closeCompanyHistory" aria-label="Close company history">×</button></div>
+  <div id="companyHistoryContent" class="company-history-content"><p class="small muted">Click Company History to load saved monthly records.</p></div>
+</div>
+<button type="button" id="companyHistoryLauncher" class="company-history-launcher hidden">Company History</button>
+<style>
+.company-history-launcher{position:fixed;right:18px;bottom:20px;z-index:5000;background:var(--brand,#8f1d35);color:#fff;border:0;border-radius:24px;padding:10px 16px;box-shadow:0 5px 18px rgba(30,20,20,.25);font-weight:700;cursor:pointer}
+.company-history-panel{position:fixed;right:18px;bottom:76px;z-index:5001;width:min(480px,calc(100vw - 24px));max-height:min(76vh,720px);overflow:hidden;background:#fff;border:1px solid #e6e9ef;border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.22)}
+.company-history-panel.hidden{display:none}
+.company-history-heading{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#fbf1f2;color:#681329;border-bottom:1px solid #ead6da}
+.company-history-heading strong{font-size:16px}.company-history-heading button{font-size:22px;line-height:1;padding:2px 8px;color:#681329}
+.company-history-content{padding:10px 12px;overflow:auto;max-height:calc(min(76vh,720px) - 48px)}
+.company-history-content details{border:1px solid #ead6da;border-radius:8px;margin:7px 0;background:#fff}
+.company-history-content summary{cursor:pointer;padding:9px 11px;color:#681329;font-weight:700}
+.company-history-month summary{background:#fffafb;color:#34303a;font-weight:600}
+.company-history-month-body{padding:8px;overflow:auto}.company-history-content table{border-collapse:collapse;width:100%;font-size:12px}.company-history-content th,.company-history-content td{border:1px solid #e6e9ef;padding:5px;text-align:left;vertical-align:top}.company-history-content th{background:#fbf1f2;color:#681329}.company-history-days{max-width:290px;overflow-wrap:anywhere}
+</style>
 <script>
 
 function parseAttendance(ci){
@@ -688,9 +722,16 @@ let currentLabourAdvances = []; // Store the full list of advances
 
 /* ===== Simple DOM helper ===== */
 const $ = id => document.getElementById(id);
+function normalizeSalaryPaymentMode(value) {
+  const mode = String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (mode.includes('within')) return 'Within A/c';
+  if (mode === 'a/c' || mode.includes('account')) return 'A/c';
+  if (mode.includes('cash')) return 'Cash';
+  return String(value || 'Cash').trim() || 'Cash';
+}
 
 /* ===== Navigation UI wiring ===== */
-function hideAll(){ ['ownerLoginCard','labourLoginCard','ownerDashboard','labourDashboard','labourModal'].forEach(id=>$(id).classList.add('hidden')); $('homeCard').classList.add('hidden'); }
+function hideAll(){ ['ownerLoginCard','labourLoginCard','ownerDashboard','labourDashboard','labourModal'].forEach(id=>$(id).classList.add('hidden')); $('homeCard').classList.add('hidden'); $('companyHistoryLauncher')?.classList.add('hidden'); $('companyHistoryPanel')?.classList.add('hidden'); }
 $('ownerBtn').onclick = ()=>{ hideAll(); $('ownerLoginCard').classList.remove('hidden'); scrollToTop(); };
 $('labourBtn').onclick = ()=>{ hideAll(); $('labourLoginCard').classList.remove('hidden'); scrollToTop(); };
 $('ownerBack').onclick = ()=>location.reload();
@@ -808,40 +849,197 @@ async function fetchAllLabours(){
 }
 
 let companyList = [];
+let companiesWithActiveLabour = new Set();
+let pendingCompanyIds = new Set();
 async function loadCompanies(selectedId = '') {
   let snapshot = { docs: [] };
   try { snapshot = await db.collection('companies').get(); }
   catch (error) { console.warn('Company list could not be loaded:', error.message); }
   companyList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
   const labSnap = await db.collection('labours').get();
+  companiesWithActiveLabour = new Set();
   const legacyCompanies = new Map();
   labSnap.docs.forEach(doc => {
     const lab = doc.data() || {};
-    if (lab.companyName) legacyCompanies.set(lab.companyId || lab.companyCode || lab.companyName, {
+    const companyKey = String(lab.companyId || lab.companyCode || lab.companyName || '');
+    if (lab.companyName && lab.status !== 'inactive') companiesWithActiveLabour.add(companyKey);
+    if (lab.companyName) legacyCompanies.set(companyKey, {
       id: lab.companyId || lab.companyCode || lab.companyName,
       name: lab.companyName,
       code: lab.companyCode || ''
     });
   });
   legacyCompanies.forEach(legacy => {
-    if (!companyList.some(company => company.name.toLowerCase() === legacy.name.toLowerCase())) companyList.push(legacy);
+    if (!companyList.some(company => String(company.name || '').toLowerCase() === legacy.name.toLowerCase())) companyList.push(legacy);
   });
-  companyList.sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), undefined, { numeric: true }));
+  companiesWithActiveLabour = new Set();
+  labSnap.docs.forEach(doc => {
+    const lab = doc.data() || {};
+    if (!lab.companyName || lab.status === 'inactive') return;
+    const matchedCompany = companyList.find(company =>
+      String(company.name || '').toLowerCase() === String(lab.companyName || '').toLowerCase() ||
+      String(company.id || '') === String(lab.companyId || '') ||
+      String(company.code || '') === String(lab.companyCode || '')
+    );
+    if (matchedCompany) companiesWithActiveLabour.add(String(matchedCompany.id || matchedCompany.code || matchedCompany.name));
+  });
+
+  companyList.sort((a, b) => {
+    const aName = String(a.name || '').toLowerCase();
+    const bName = String(b.name || '').toLowerCase();
+    if ((aName === 'jvc') !== (bName === 'jvc')) return aName === 'jvc' ? -1 : 1;
+    return String(a.code || '').localeCompare(String(b.code || ''), undefined, { numeric: true });
+  });
   const select = $('modalCompany');
   if (select) {
-    select.innerHTML = '<option value="">No company</option>' + companyList.map(company =>
+    const requested = companyList.find(company => String(company.id) === String(selectedId) || String(company.code) === String(selectedId) || String(company.name) === String(selectedId));
+    const availableCompanies = companyList.filter(company => companiesWithActiveLabour.has(String(company.id || company.code || company.name)) || pendingCompanyIds.has(String(company.id)) || (requested && company.id === requested.id));
+    select.innerHTML = '<option value="" disabled>Choose company (required)</option>' + availableCompanies.map(company =>
       `<option value="${escapeHtml(company.id)}">${escapeHtml(company.name)} (${escapeHtml(company.code || '')})</option>`
     ).join('');
-    select.value = selectedId || '';
+    select.value = requested && availableCompanies.some(company => company.id === requested.id) ? requested.id : '';
   }
 }
+
+async function renderCompanyHistory() {
+  const panel = $('companyHistoryPanel');
+  const content = $('companyHistoryContent');
+  if (!panel || !content) return;
+  panel.classList.remove('hidden');
+  content.innerHTML = '<p class="small muted">Loading saved company history…</p>';
+  try {
+    const [labourSnap, attendanceSnap, salarySnap] = await Promise.all([
+      db.collection('labours').get(),
+      db.collection('attendance').get(),
+      db.collection('salaries').get()
+    ]);
+    const labours = new Map(labourSnap.docs.map(doc => [doc.id, { ...(doc.data() || {}), id: doc.id }]));
+    const companyByName = new Map(companyList.filter(company => company.name).map(company => [String(company.name).trim().toLowerCase(), company]));
+    const companyById = new Map(companyList.map(company => [String(company.id), company]));
+    const history = new Map(companyList.filter(company => company.name).map(company => [company.id, { company, months: new Map() }]));
+    const addRecords = (docs, type) => docs.forEach(doc => {
+      const match = /_(\d{4}-\d{2})$/.exec(doc.id);
+      if (!match) return;
+      const month = match[1];
+      const labourId = doc.id.slice(0, match.index);
+      const record = doc.data() || {};
+      const labour = labours.get(labourId) || {};
+      const snapshotCompany = record.companyId ? companyById.get(String(record.companyId)) : null;
+      const timelineAssignment = (Array.isArray(labour.companyTimeline) ? labour.companyTimeline : []).filter(item => String(item.effectiveFrom || '') <= month).sort((a, b) => String(a.effectiveFrom || '').localeCompare(String(b.effectiveFrom || ''))).at(-1);
+      const companyName = String(record.companyName || snapshotCompany?.name || timelineAssignment?.companyName || labour.companyName || '').trim();
+      if (!companyName) return;
+      const company = companyByName.get(companyName.toLowerCase());
+      if (!company) return;
+      const companyHistory = history.get(company.id);
+      if (!companyHistory.months.has(month)) companyHistory.months.set(month, new Map());
+      const monthRows = companyHistory.months.get(month);
+      if (!monthRows.has(labourId)) monthRows.set(labourId, { id: labourId, name: record.labourName || labour.name || '', attendance: null, salary: null });
+      const entry = monthRows.get(labourId);
+      if (type === 'attendance') entry.attendance = record;
+      else entry.salary = record;
+      if (!entry.name) entry.name = record.labourName || labour.name || '';
+    });
+    addRecords(attendanceSnap.docs, 'attendance');
+    addRecords(salarySnap.docs, 'salary');
+    const monthTitle = month => {
+      const [year, number] = month.split('-').map(Number);
+      return new Date(year, number - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+    };
+    const companies = [...history.values()].sort((a, b) => {
+      if (a.company.name.toLowerCase() === 'jvc') return -1;
+      if (b.company.name.toLowerCase() === 'jvc') return 1;
+      return String(a.company.code || a.company.name).localeCompare(String(b.company.code || b.company.name), undefined, { numeric: true });
+    });
+    content.replaceChildren();
+    companies.forEach(({ company, months }) => {
+      const companyDetails = document.createElement('details');
+      if (activeCompanyNames.has(company.name)) companyDetails.open = true;
+      const companySummary = document.createElement('summary');
+      companySummary.textContent = company.name + ' · ' + months.size + (months.size === 1 ? ' month' : ' months');
+      companyDetails.appendChild(companySummary);
+      if (!months.size) {
+        const empty = document.createElement('p');
+        empty.className = 'small muted';
+        empty.style.padding = '0 11px 8px';
+        empty.textContent = 'No saved attendance or salary history yet. Add the company again in Manage Labour if you need to assign new labour.';
+        companyDetails.appendChild(empty);
+      }
+      [...months.entries()].sort((a, b) => b[0].localeCompare(a[0])).forEach(([month, rows]) => {
+        const monthDetails = document.createElement('details');
+        monthDetails.className = 'company-history-month';
+        const monthSummary = document.createElement('summary');
+        monthSummary.textContent = monthTitle(month) + ' · ' + rows.size + (rows.size === 1 ? ' labour' : ' labours');
+        monthDetails.appendChild(monthSummary);
+        const wrap = document.createElement('div');
+        wrap.className = 'company-history-month-body';
+        const table = document.createElement('table');
+        table.innerHTML = '<thead><tr><th>S.No</th><th>ID</th><th>Labour</th><th>Shifts</th><th>Advance</th><th>Bonus</th><th>Paid Salary</th><th>Mode</th></tr></thead>';
+        const body = document.createElement('tbody');
+        [...rows.values()].sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id))).forEach((entry, index) => {
+          const shifts = entry.attendance?.shifts || {};
+          const totalShifts = Object.values(shifts).reduce((sum, value) => sum + Math.max(0, Number(value) || 0), 0);
+          const tr = document.createElement('tr');
+          [index + 1, entry.id, entry.name, totalShifts.toFixed(2), entry.salary ? Number(entry.salary.monthlyAdvance || 0).toFixed(2) : '—', entry.salary ? Number(entry.salary.bonus || 0).toFixed(2) : '—', entry.salary ? Number(entry.salary.paid || 0).toFixed(2) : '—', entry.salary?.paymentMode || '—'].forEach(value => {
+            const cell = document.createElement('td');
+            cell.textContent = String(value);
+            tr.appendChild(cell);
+          });
+          body.appendChild(tr);
+          if (entry.attendance) {
+            const detailsRow = document.createElement('tr');
+            const detailsCell = document.createElement('td');
+            detailsCell.colSpan = 8;
+            const dayDetails = document.createElement('details');
+            const daySummary = document.createElement('summary');
+            daySummary.textContent = 'View day-wise shifts';
+            const dayText = document.createElement('div');
+            dayText.className = 'company-history-days small';
+            dayText.style.padding = '4px 10px 8px';
+            const pairs = Object.entries(shifts).sort((a, b) => Number(a[0]) - Number(b[0])).map(([day, value]) => {
+              const label = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.slice(-2) : String(day).padStart(2, '0');
+              return label + ': ' + (Number(value) || 0);
+            });
+            dayText.textContent = pairs.length ? pairs.join('  ·  ') : 'No day-wise attendance saved.';
+            dayDetails.append(daySummary, dayText);
+            detailsCell.appendChild(dayDetails);
+            detailsRow.appendChild(detailsCell);
+            body.appendChild(detailsRow);
+          }
+        });
+        table.appendChild(body);
+        wrap.appendChild(table);
+        monthDetails.appendChild(wrap);
+        companyDetails.appendChild(monthDetails);
+      });
+      content.appendChild(companyDetails);
+    });
+    if (!companies.length) content.innerHTML = '<p class="small muted">No companies have been added yet.</p>';
+  } catch (error) {
+    content.innerHTML = '';
+    const message = document.createElement('p');
+    message.className = 'small muted';
+    message.textContent = 'Could not load company history: ' + (error.message || error);
+    content.appendChild(message);
+  }
+}
+$('companyHistoryLauncher').addEventListener('click', renderCompanyHistory);
+$('closeCompanyHistory').addEventListener('click', () => $('companyHistoryPanel').classList.add('hidden'));
 
 async function addCompany() {
   if (!isOwnerSignedIn()) { alert('Owner login required'); return; }
   const name = $('newCompanyName').value.trim();
   if (!name) { alert('Type the company name, then click Add Company.'); $('newCompanyName').focus(); return; }
-  if (companyList.some(company => company.name.toLowerCase() === name.toLowerCase())) {
-    alert('That company already exists.');
+  const existingCompany = companyList.find(company => String(company.name || '').toLowerCase() === name.toLowerCase());
+  if (existingCompany) {
+    if (companiesWithActiveLabour.has(String(existingCompany.id || existingCompany.code || existingCompany.name))) {
+      alert('That company already has active labour.');
+      return;
+    }
+    pendingCompanyIds.add(String(existingCompany.id));
+    await loadCompanies(existingCompany.id);
+    initializeCompanyWorkspaces();
+    $('newCompanyName').value = '';
+    alert(`${existingCompany.name} is available again. Add a labour to reopen its work tabs.`);
     return;
   }
   const usedCodes = new Set(companyList.map(company => String(company.code || '').toUpperCase()));
@@ -851,7 +1049,9 @@ async function addCompany() {
   try {
     const companyRef = db.collection('companies').doc();
     await companyRef.set({ name, code, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    pendingCompanyIds.add(companyRef.id);
     await loadCompanies(companyRef.id);
+    initializeCompanyWorkspaces();
     $('newCompanyName').value = '';
   } catch (error) {
     alert(`Could not add company: ${error.message}`);
@@ -887,6 +1087,7 @@ async function saveLabourToFirestore(lab) {
       name: lab.name || '',
       password: lab.password || '',
       rate: Number(lab.rate) || 0,
+      rateTimeline: Array.isArray(lab.rateTimeline) ? lab.rateTimeline : (Array.isArray(existingLabour.rateTimeline) ? existingLabour.rateTimeline : []),
       pfNo,
       identityKeys,
       paymentMode: lab.paymentMode || 'Cash',
@@ -902,7 +1103,8 @@ async function saveLabourToFirestore(lab) {
       inactiveFrom: null,
 
       order: lab.order || 0,
-      companyId: lab.companyId || '', companyName: lab.companyName || '', companyCode: lab.companyCode || ''
+      companyId: lab.companyId || '', companyName: lab.companyName || '', companyCode: lab.companyCode || '',
+      companyTimeline: Array.isArray(lab.companyTimeline) ? lab.companyTimeline : (existingLabour.companyTimeline || [])
     }, { merge: true });
 
     if (isRejoining) {
@@ -922,6 +1124,7 @@ async function saveLabourToFirestore(lab) {
     name: lab.name || '',
     password: lab.password || '',
     rate: Number(lab.rate) || 0,
+    rateTimeline: Array.isArray(lab.rateTimeline) ? lab.rateTimeline : [],
     pfNo,
     identityKeys,
     paymentMode: lab.paymentMode || 'Cash',
@@ -941,6 +1144,7 @@ async function saveLabourToFirestore(lab) {
 
     order: lab.order || 0,
     companyId: lab.companyId || '', companyName: lab.companyName || '', companyCode: lab.companyCode || '',
+    companyTimeline: Array.isArray(lab.companyTimeline) ? lab.companyTimeline : [],
 
     createdAt:
         firebase.firestore.FieldValue.serverTimestamp()
@@ -1138,14 +1342,22 @@ async function fetchSalary(labId, month){
   const d = await db.collection('salaries').doc(id).get();
   return d.exists ? d.data() : null;
 }
+function getLabourRateForMonth(labour, month){
+  const timeline = Array.isArray(labour?.rateTimeline) ? labour.rateTimeline : [];
+  const effective = timeline
+    .filter(item => item && String(item.effectiveFrom || '') <= String(month || ''))
+    .sort((a, b) => String(a.effectiveFrom || '').localeCompare(String(b.effectiveFrom || '')));
+  const rate = effective.length ? Number(effective[effective.length - 1].rate) : Number(labour?.rate);
+  return Number.isFinite(rate) ? rate : 0;
+}
 async function saveSalaryRecord(labId, month, payload){
   const id = `${labId}_${month}`;
   await db.collection('salaries').doc(id).set(payload, {merge:true});
 }
 
-/* Helper: collect all attendance docs for a month (for owner table export) */
+/* Helper: collect attendance docs for the active company and month */
 async function collectAttendanceForMonth(month){
-  const labs = await fetchAllLabours();
+  const labs = (await fetchAllLabours()).filter(l => companyIsSelected(l.companyName || 'Unassigned'));
   const rows = [];
   for(const [i,l] of labs.entries()){
     const key = `${l.id}_${month}`;
@@ -1163,8 +1375,144 @@ const tabContentMap = {
    attendance: $('attendanceTabContent'),
    salary: $('salaryTabContent'),
    account: $('accountTabContent'),
-   bonus: $('bonusTabContent')
+   bonus: $('bonusTabContent'),
+   cash: $('cashTabContent')
 };
+let activeCompanyName = '';
+let activeCompanyId = '';
+const activeCompanyNames = new Set();
+let ownerTabWorkspace = null;
+function companyIsSelected(name) {
+  return activeCompanyNames.size === 0 || activeCompanyNames.has(String(name || ''));
+}
+function initializeCompanyWorkspaces() {
+  const dashboard = $('ownerDashboard');
+  const companyHost = $('companyWorkspace');
+  const tabContainer = $('tabContainer');
+  if (!dashboard || !companyHost || !tabContainer) return;
+  if (!ownerTabWorkspace) {
+    ownerTabWorkspace = document.createElement('div');
+    ownerTabWorkspace.id = 'ownerTabWorkspace';
+    dashboard.insertBefore(ownerTabWorkspace, tabContainer);
+    ownerTabWorkspace.appendChild(tabContainer);
+    [...dashboard.querySelectorAll(':scope > .tab-content')].forEach(panel => ownerTabWorkspace.appendChild(panel));
+  }
+  const names = [...new Map(companyList.filter(company => company.name && (companiesWithActiveLabour.has(String(company.id || company.code || company.name)) || pendingCompanyIds.has(String(company.id)))).map(company => [String(company.name), { id: company.id || company.code || company.name, name: String(company.name) }])).values()];
+  for (const selectedName of [...activeCompanyNames]) if (!names.some(company => company.name === selectedName)) activeCompanyNames.delete(selectedName);
+  activeCompanyName = [...activeCompanyNames][0] || '';
+  activeCompanyId = names.find(company => company.name === activeCompanyName)?.id || '';
+  companyHost.replaceChildren();
+  if (!names.length) {
+    companyHost.innerHTML = '<p class="small muted">Add a company in Manage Labour to open its work tabs.</p>';
+    return;
+  }
+  names.forEach(company => {
+    const section = document.createElement('section');
+    section.className = 'card company-workspace-section';
+    section.style.cssText = 'margin:10px 0;padding:10px';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'company-workspace-toggle';
+    const open = activeCompanyNames.has(company.name);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.innerHTML = `<span></span><span aria-hidden="true">${open ? '⌃' : '⌄'}</span>`;
+    toggle.firstElementChild.textContent = company.name;
+    toggle.style.cssText = 'width:100%;display:flex;align-items:center;justify-content:space-between;border:0;background:transparent;padding:6px;text-align:left;font:inherit;font-size:17px;font-weight:700;cursor:pointer;color:var(--brand-deep)';
+    const content = document.createElement('div');
+    content.className = 'company-workspace-content';
+    content.hidden = !open;
+    section.append(toggle, content);
+    toggle.addEventListener('click', () => {
+      const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
+      if (!wasOpen) {
+        companyHost.querySelectorAll('.company-workspace-section').forEach(other => {
+          if (other === section) return;
+          other.querySelector('.company-workspace-content').hidden = true;
+          other.querySelector('.company-workspace-toggle').setAttribute('aria-expanded', 'false');
+          other.querySelector('.company-workspace-toggle').lastElementChild.textContent = '⌄';
+        });
+        activeCompanyNames.clear();
+      }
+      if (wasOpen) {
+        activeCompanyNames.delete(company.name);
+        content.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.lastElementChild.textContent = '⌄';
+      } else {
+        activeCompanyNames.add(company.name);
+        content.hidden = false;
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.lastElementChild.textContent = '⌃';
+      }
+      activeCompanyName = [...activeCompanyNames][0] || '';
+      activeCompanyId = names.find(item => item.name === activeCompanyName)?.id || '';
+      const openContents = [...companyHost.querySelectorAll('.company-workspace-section')]
+        .filter(item => item.querySelector('.company-workspace-toggle')?.getAttribute('aria-expanded') === 'true')
+        .map(item => item.querySelector('.company-workspace-content'));
+      if (openContents.length) {
+        if (!wasOpen) content.appendChild(ownerTabWorkspace);
+        else if (!openContents.includes(ownerTabWorkspace.parentElement)) openContents[0].appendChild(ownerTabWorkspace);
+        ownerTabWorkspace.hidden = false;
+      } else {
+        ownerTabWorkspace.hidden = true;
+      }
+      applyCompanyWorkspaceFilter();
+      if (!wasOpen) {
+        requestAnimationFrame(() => section.scrollIntoView({behavior: 'smooth', block: 'start'}));
+      }
+    });
+    companyHost.appendChild(section);
+  });
+  const openContent = [...companyHost.querySelectorAll('.company-workspace-section')]
+    .find(item => item.querySelector('.company-workspace-toggle')?.getAttribute('aria-expanded') === 'true')
+    ?.querySelector('.company-workspace-content');
+  if (openContent) {
+    openContent.appendChild(ownerTabWorkspace);
+    ownerTabWorkspace.hidden = false;
+  } else {
+    ownerTabWorkspace.hidden = true;
+  }
+  applyCompanyWorkspaceFilter();
+}
+function applyCompanyWorkspaceFilter() {
+  const tableSections = document.querySelectorAll('#ownerTableWrap .company-data-section, #salaryTableWrap .company-data-section, #bonusCurrentLabours .company-data-section');
+  tableSections.forEach(section => {
+    const label = section.dataset.companyName || section.querySelector('button span')?.textContent?.trim() || '';
+    const match = activeCompanyNames.size > 0 && activeCompanyNames.has(label);
+    section.hidden = !match;
+    const content = section.querySelector('.company-data-content');
+    const toggle = section.querySelector('button');
+    if (content) content.hidden = !match;
+    if (toggle) {
+      toggle.style.display = 'none';
+      toggle.setAttribute('aria-expanded', String(match));
+    }
+  });
+  document.querySelectorAll('#companyAccountTables .company-account-panel').forEach(panel => {
+    const match = activeCompanyNames.size > 0 && activeCompanyNames.has(panel.dataset.companyName);
+    panel.hidden = !match;
+    const content = panel.querySelector('.company-account-content');
+    const toggle = panel.querySelector('.company-account-toggle');
+    if (content) content.hidden = !match;
+    if (toggle) toggle.style.display = 'none';
+  });
+  const activeAccountPanels = [...document.querySelectorAll('#companyAccountTables .company-account-panel')].filter(panel => !panel.hidden);
+  if (activeAccountPanels.length) {
+    const sumColumn = (panels, tableIndex, columnIndex) => panels.reduce((total, panel) => {
+      const table = panel.querySelectorAll('table')[tableIndex];
+      return total + [...(table?.querySelectorAll('tbody tr') || [])].reduce((sum, row) => {
+      const value = Number(row.cells[columnIndex]?.textContent || 0);
+      return sum + (Number.isFinite(value) ? value : 0);
+      }, 0);
+    }, 0);
+    const otherTotal = sumColumn(activeAccountPanels, 0, 2);
+    const withinTotal = sumColumn(activeAccountPanels, 1, 3);
+    const totalBox = document.getElementById('accountTotalBox');
+    if (totalBox) totalBox.innerHTML = `OTHER BANK TOTAL : ₹ ${otherTotal.toFixed(2)} &nbsp; | &nbsp; WITHIN BANK TOTAL : ₹ ${withinTotal.toFixed(2)}`;
+  }
+  if (typeof recalcSalaryTotals === 'function' && document.querySelector('.salary-company-table')) recalcSalaryTotals();
+}
+
 let attendanceCellsCountedAfterReset = null;
 function switchTab(tabName, renderContent = true) {
     // 1. Hide all content and remove active class from all buttons
@@ -1203,6 +1551,10 @@ function switchTab(tabName, renderContent = true) {
     if (!$('bonusFromDate').value) $('bonusFromDate').value = today.slice(0, 8) + '01';
     if (!$('bonusToDate').value) $('bonusToDate').value = today;
 
+} else if (tabName === 'cash') {
+    $('cashMonth').value = $('salaryMonth').value || $('ownerMonth').value;
+    renderCashSummary();
+
 }
     }
 }
@@ -1214,9 +1566,67 @@ document.querySelectorAll('.tab-btn').forEach(button => {
     });
 });
 
+let cashCoverRows = [];
+document.getElementById('showCashSummary').addEventListener('click', renderCashSummary);
+document.getElementById('printCashCovers').addEventListener('click', async () => {
+  if (!cashCoverRows.length) { alert('Load the cash summary first.'); return; }
+  const JsPDF = window.jspdf?.jsPDF || window.jsPDF;
+  if (!JsPDF) { alert('PDF generator is unavailable. Reload the portal and try again.'); return; }
+  const pdf = new JsPDF({orientation:'portrait',unit:'mm',format:[114,265],compress:true});
+  const money = value => `Rs ${Number(value || 0).toFixed(2)}`;
+  cashCoverRows.forEach((row,index) => {
+    if (index) pdf.addPage([114,265],'portrait');
+    const totalDeduction = row.pf1 + row.jvc;
+    pdf.setFont('helvetica','bolditalic'); pdf.setFontSize(9);
+    // The cover's printed labels are rotated on the portrait sheet. Rotate
+    // each value to follow the same direction and place it on its dotted line.
+    pdf.text(row.monthLabel, 99, 205, {angle:270, maxWidth:38});
+    pdf.text(String(row.name || ''), 92, 143, {angle:270, maxWidth:75});
+    pdf.text(`${row.shift.toFixed(2)} shifts = ${money(row.total)}`, 78, 143, {angle:270, maxWidth:75});
+    pdf.text(money(row.mess), 64, 143, {angle:270, maxWidth:75});
+    pdf.text(money(row.advance), 50, 143, {angle:270, maxWidth:75});
+    const pfJvcParts = [row.pf1 > 0 ? `(PF) ${row.pf1.toFixed(2)}` : '', row.jvc > 0 ? `(JVC) ${row.jvc.toFixed(2)}` : ''].filter(Boolean);
+    if (pfJvcParts.length) {
+      pdf.text(pfJvcParts.join(' + '), 36, 143, {angle:270, maxWidth:75});
+      pdf.text(`= ${totalDeduction.toFixed(2)}`, 32, 143, {angle:270, maxWidth:75});
+    }
+    if (row.debit > 0 || row.uf > 0) {
+      const debitUfText = [row.debit > 0 ? `(Debit) ${row.debit.toFixed(2)}` : '', row.uf > 0 ? `(U/F) ${row.uf.toFixed(2)}` : ''].filter(Boolean).join(', ');
+      pdf.text(debitUfText, 22, 143, {angle:270, maxWidth:75});
+    }
+    // Debit and U/F use their own printed line; the bottom double rule is for Paid Salary.
+    pdf.setFont('helvetica','bold'); pdf.setFontSize(13); pdf.text(money(row.paid), 8, 143, {angle:270, maxWidth:75});
+  });
+  pdf.save(`cash_covers_${document.getElementById('cashMonth').value || 'month'}.pdf`);
+});
+document.getElementById('cashMonth').addEventListener('change', renderCashSummary);
+async function renderCashSummary(){
+  const month = document.getElementById('cashMonth').value || document.getElementById('salaryMonth').value || document.getElementById('ownerMonth').value;
+  if (!month) return;
+  const selectedCompany = activeCompanyName;
+  const labs = (await fetchAllLabours()).filter(lab => !selectedCompany || String(lab.companyName || 'Unassigned') === selectedCompany);
+  const records = await mapWithConcurrency(labs, 20, async lab => {
+    const [saved, attendance] = await Promise.all([fetchSalary(lab.id, month), fetchAttendance(lab.id, month)]);
+    return {lab, saved: saved || {}, attendance: attendance || {shifts:{}}};
+  });
+  cashCoverRows = records.filter(({lab,saved}) => !saved.excludeFromExport && !saved.exclude && normalizeSalaryPaymentMode(saved.paymentMode || lab.paymentMode) === 'Cash').map(({lab,saved,attendance}) => {
+    const shift = Object.values(attendance.shifts || {}).reduce((sum,value)=>sum+(Number(value)||0),0);
+    const rate = Number(saved.amtPerShift ?? getLabourRateForMonth(lab, month)) || 0;
+    return {name:lab.name, monthLabel:new Date(`${month}-01T00:00:00`).toLocaleString('en-IN',{month:'long',year:'numeric'}), month, shift, rate, total:Number(saved.totalAmt ?? shift*rate)||0, mess:Number(saved.mess)||0, advance:Number(saved.monthlyAdvance)||0, uf:Number(saved.uf)||0, pf1:Number(saved.pf1)||0, esi:Number(saved.esi)||0, pf:Number(saved.pf)||0, debit:Number(saved.debit)||0, jvc:Number(saved.jvc)||0, other:Number(saved.other)||0, paid:Number(saved.paid ?? saved.paidSalary ?? 0)||0};
+  });
+  const list = document.getElementById('cashSummaryList');
+  list.innerHTML = cashCoverRows.length ? `<table><thead><tr><th>S.No</th><th>Name</th><th>Shift</th><th>Amt/Shift</th><th>Mess</th><th>Advance</th><th>Total Deduction</th><th>Net Amount</th></tr></thead><tbody>${cashCoverRows.map((row,index)=>`<tr><td>${index+1}</td><td>${escapeHtml(row.name)}</td><td>${row.shift.toFixed(2)}</td><td>₹ ${row.rate.toFixed(2)}</td><td>₹ ${row.mess.toFixed(2)}</td><td>₹ ${row.advance.toFixed(2)}</td><td>₹ ${(row.advance+row.mess+row.uf+row.pf1+row.esi+row.pf+row.debit+row.jvc+row.other).toFixed(2)}</td><td>₹ ${row.paid.toFixed(2)}</td></tr>`).join('')}</tbody></table>` : '<p class="small muted">No included cash-paid labourers found for this company and month. Save the salary sheet first if you need current salary amounts.</p>';
+}
+
 
 /* Init owner view: fetch labours to render */
 async function initOwnerView(){
+  activeCompanyNames.clear();
+  activeCompanyName = '';
+  activeCompanyId = '';
+  $('companyHistoryLauncher').classList.remove('hidden');
+  await loadCompanies();
+  initializeCompanyWorkspaces();
   $('ownerMonth').value = (new Date()).toISOString().slice(0,7);
 
   $('salaryMonth').value = $('ownerMonth').value;
@@ -1260,7 +1670,7 @@ async function generateOwnerTable(scrollToTop = true){
     const rec = attMap[l.id] || {shifts:{}, rate:l.rate};
     let total = 0;
    html += `
-<tr data-id="${l.id}" data-search="${l.id} ${l.name || ''} ${l.pfNo || ''}">
+<tr data-id="${l.id}" data-search="${l.id} ${l.name || ''} ${l.pfNo || ''}" data-company="${escapeHtml(l.companyName || 'Unassigned')}">
   <td class="sticky-id">${i+1}</td>
 
   
@@ -1324,6 +1734,50 @@ html += `
 </table>`;
 
   $('ownerTableWrap').innerHTML = html;
+  const sourceTable = $('ownerTableWrap').querySelector('table');
+  const groupedRows = new Map();
+  sourceTable.querySelectorAll('tbody tr[data-id]').forEach(row => {
+    const company = row.dataset.company || 'Unassigned';
+    if (!groupedRows.has(company)) groupedRows.set(company, []);
+    groupedRows.get(company).push(row);
+  });
+  const headerTemplate = sourceTable.tHead.cloneNode(true);
+  const footerTemplate = sourceTable.tFoot.cloneNode(true);
+  const companyMarkup = document.createDocumentFragment();
+  [...groupedRows.entries()].forEach(([company, rows], index) => {
+    const section = document.createElement('section');
+    section.className = 'card company-data-section';
+    section.style.cssText = 'margin:12px 0;padding:10px';
+    section.innerHTML = `<button type="button" aria-expanded="false" style="width:100%;display:flex;justify-content:space-between;border:0;background:transparent;padding:5px;text-align:left;font:inherit;font-weight:700;cursor:pointer"><span>${escapeHtml(company)}</span><span aria-hidden="true">⌄</span></button><div class="company-data-content" hidden></div>`;
+    const content = section.querySelector('.company-data-content');
+    const table = document.createElement('table');
+    table.className = 'owner-company-table';
+    table.appendChild(headerTemplate.cloneNode(true));
+    const body = document.createElement('tbody');
+    rows.forEach((row, rowIndex) => {
+      body.appendChild(row);
+      const serial = row.querySelector('.sticky-id');
+      if (serial) serial.textContent = rowIndex + 1;
+    });
+    table.appendChild(body);
+    const foot = footerTemplate.cloneNode(true);
+    foot.querySelector('#attendanceCountRow')?.removeAttribute('id');
+    table.appendChild(foot);
+    const attendanceTableWrap = document.createElement('div');
+    attendanceTableWrap.className = 'table-wrap';
+    attendanceTableWrap.appendChild(table);
+    content.appendChild(attendanceTableWrap);
+    section.querySelector('button').addEventListener('click', event => {
+      const button = event.currentTarget;
+      const open = button.getAttribute('aria-expanded') === 'true';
+      button.setAttribute('aria-expanded', String(!open));
+      content.hidden = open;
+      button.lastElementChild.textContent = open ? '⌄' : '⌃';
+    });
+    companyMarkup.appendChild(section);
+  });
+  $('ownerTableWrap').replaceChildren(companyMarkup);
+  applyCompanyWorkspaceFilter();
 
   // add behavior: auto-select text on focus & arrow navigation & ensure focused input sits above sticky columns
   document.querySelectorAll('.attCell').forEach((el) => {
@@ -1385,21 +1839,19 @@ el.addEventListener('blur', () => {
   if(scrollToTop) scrollToElement($('ownerTableWrap'));
 }
 function updateAttendanceCounts() {
-  const countCells = document.querySelectorAll('.att-count');
-  const countMap = {};
-  document.querySelectorAll('.attCell').forEach(cell => {
-    const day = cell.dataset.day;
-    const value = cell.value.trim().toUpperCase();
-    if (!countMap[day]) countMap[day] = 0;
-    const isPresent = value !== 'A' && Number(value) > 0;
-    const wasCountedAfterReset = attendanceCellsCountedAfterReset?.has(`${cell.dataset.id}_${day}`);
-    if (isPresent && (!attendanceCellsCountedAfterReset || wasCountedAfterReset)) countMap[day]++;
-  });
-  countCells.forEach(td => {
-    td.textContent = countMap[td.dataset.day] || 0;
+  document.querySelectorAll('.owner-company-table').forEach(table => {
+    table.querySelectorAll('.att-count').forEach(td => {
+      const day = td.dataset.day;
+      const cells = table.querySelectorAll('.attCell[data-day="' + day + '"]');
+      const count = [...cells].filter(cell => {
+        const value = cell.value.trim().toUpperCase();
+        const countedAfterReset = attendanceCellsCountedAfterReset?.has(cell.dataset.id + '_' + day);
+        return value !== 'A' && Number(value) > 0 && (!attendanceCellsCountedAfterReset || countedAfterReset);
+      }).length;
+      td.textContent = count;
+    });
   });
 }
-
 document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
 
@@ -1500,7 +1952,7 @@ $('accountMonth').value = $('ownerMonth').value;
 
 });
 function updateRowTotals(){
-  document.querySelectorAll('#ownerTable tbody tr').forEach(tr=>{
+  document.querySelectorAll('.owner-company-table tbody tr').forEach(tr=>{
     let s = 0;
     tr.querySelectorAll('.attCell').forEach(ci=>{
       s += parseAttendance(ci);
@@ -1516,7 +1968,8 @@ $('saveAll').onclick = async ()=>{
   if(!isOwnerSignedIn()){ alert('Owner sign-in required to save.'); return; }
   const month = $('ownerMonth').value; if(!month){ alert('Select month'); return; }
   const toSave = {};
-  document.querySelectorAll('#ownerTable tbody tr').forEach(tr=>{
+  document.querySelectorAll('.owner-company-table tbody tr').forEach(tr=>{
+    if (!companyIsSelected(tr.dataset.company)) return;
     const id = tr.dataset.id;
     const key = `${id}_${month}`;
     const shifts = {};
@@ -1524,7 +1977,8 @@ $('saveAll').onclick = async ()=>{
 shifts[d] = (v === 'A') ? 0 : (Number(v) || 0);
  });
     const rate = Number(getRateForLabour(id)) || null;
-    toSave[key] = { shifts, rate };
+    const companyInfo = companyList.find(item => item.name === (tr.dataset.company || ''));
+    toSave[key] = { shifts, rate, companyId: companyInfo?.id || '', companyName: companyInfo?.name || '', companyCode: companyInfo?.code || '', labourName: tr.querySelector('.sticky-name')?.textContent.split(' - ').slice(1).join(' - ') || '' };
   });
   try {
     await saveAttendanceForMonth(toSave);
@@ -1538,7 +1992,7 @@ shifts[d] = (v === 'A') ? 0 : (Number(v) || 0);
 function salaryFilter(){
   const q = $('salarySearch').value.trim().toLowerCase();
 
-  document.querySelectorAll('#salaryTable tbody tr').forEach(tr => {
+  document.querySelectorAll('.salary-company-table tbody tr').forEach(tr => {
     const text = `${tr.querySelector('.sticky-name')?.textContent || ''} ${tr.dataset.search || ''}`.toLowerCase();
 
     tr.style.display = (!q || text.includes(q)) ? '' : 'none';
@@ -1674,7 +2128,7 @@ for (const item of salaryData) {
   const i = item.i;
   const totalShift = item.totalShift;
   const saved = item.saved;
-const amtPerShift = Number(saved.amtPerShift ?? l.rate ?? 0);
+const amtPerShift = Number(saved.amtPerShift ?? getLabourRateForMonth(l, month));
   const totalAmt = amtPerShift * totalShift;
 
   const mess = Number(saved.mess||0);
@@ -1697,7 +2151,7 @@ const amtPerShift = Number(saved.amtPerShift ?? l.rate ?? 0);
        type="number"
        step="0.01"
        data-id="${l.id}"
-value="${Number(saved.amtPerShift ?? l.rate ?? 0).toFixed(2)}"
+value="${Number(saved.amtPerShift ?? getLabourRateForMonth(l, month)).toFixed(2)}"
        style="width:90px"> style="width:90px;background:#f5f7fb"></td>
 <td><input class="sal-totalShift readonly" value="${totalShift.toFixed(2)}" readonly style="width:90px;background:#f5f7fb"></td>
 <td><input class="sal-totalAmt readonly" value="${totalAmt.toFixed(2)}" readonly style="width:110px;background:#f5f7fb"></td>
@@ -1721,7 +2175,7 @@ value="${Number(saved.amtPerShift ?? l.rate ?? 0).toFixed(2)}"
 
 <td>
   <input class="sal-paymentMode"
-       value="${l.paymentMode || 'Cash'}"
+       value="${escapeHtml(normalizeSalaryPaymentMode(l.paymentMode))}"
        readonly
        style="width:90px;background:#f5f7fb">
 </td>
@@ -1852,10 +2306,11 @@ $('saveSalary').onclick = async ()=>{
   if(!isOwnerSignedIn()){ alert('Owner sign-in required to save.'); return; }
   const month = $('salaryMonth').value; if(!month){ alert('Select month'); return; }
 
-  const rows = Array.from(document.querySelectorAll('#salaryTable tbody tr'));
+  const rows = Array.from(document.querySelectorAll('.salary-company-table tbody tr'));
   const batch = db.batch();
+  const labourById = new Map((await fetchAllLabours()).map(labour => [String(labour.id), labour]));
 
-  rows.forEach(tr => {
+  rows.filter(tr => companyIsSelected(tr.dataset.companyName || 'Unassigned')).forEach(tr => {
     const id = tr.querySelector('.sal-amt')?.dataset?.id;
     if(!id) return;
     
@@ -1874,7 +2329,12 @@ const jvc = Number(tr.querySelector('.sal-jvc')?.value || 0);
 const other = Number(tr.querySelector('.sal-other')?.value || 0);
 const paid = Number(tr.querySelector('.sal-paid')?.value || 0);
 const remarks = tr.querySelector('.sal-remarks')?.value || '';
+const companyInfo = companyList.find(item => item.name === (tr.dataset.companyName || ''));
 const payload = {
+  companyId: companyInfo?.id || '',
+  companyName: companyInfo?.name || '',
+  companyCode: companyInfo?.code || '',
+  labourName: tr.querySelector('.sticky-name')?.textContent.split(' - ').slice(1).join(' - ') || '',
   amtPerShift,
   totalShift,
   totalAmt,
@@ -1893,7 +2353,7 @@ const payload = {
 
   paid,
 
-  paymentMode: tr.querySelector('.sal-paymentMode')?.value || '',
+  paymentMode: normalizeSalaryPaymentMode(tr.querySelector('.sal-paymentMode')?.value),
 
   excludeFromExport: tr.querySelector('.sal-exclude')?.checked || false,
   excludeOverride: tr.dataset.excludeOverride === 'true',
@@ -1905,6 +2365,24 @@ const payload = {
     
     const docId = `${id}_${month}`;
     batch.set(db.collection('salaries').doc(docId), payload, {merge:true});
+
+    // Record this month's rate in the labour master so later salary months
+    // inherit it, while earlier months continue using their original rate.
+    const labour = labourById.get(String(id));
+    if (labour) {
+      let rateTimeline = Array.isArray(labour.rateTimeline) ? labour.rateTimeline.map(item => ({...item})) : [];
+      if (!rateTimeline.length) {
+        rateTimeline.push({
+          effectiveFrom: labour.activeFrom || '0000-01',
+          rate: Number(labour.rate) || 0
+        });
+      }
+      rateTimeline = rateTimeline.filter(item => String(item.effectiveFrom || '') !== String(month));
+      rateTimeline.push({effectiveFrom: month, rate: amtPerShift});
+      rateTimeline.sort((a, b) => String(a.effectiveFrom || '').localeCompare(String(b.effectiveFrom || '')));
+      const currentRate = Number(rateTimeline[rateTimeline.length - 1]?.rate) || 0;
+      batch.set(db.collection('labours').doc(String(id)), {rateTimeline, rate: currentRate}, {merge:true});
+    }
   });
 
   try {
@@ -1944,21 +2422,49 @@ async function renderSalarySheet(){
 
 
 const labs = (await fetchAllLabours()).sort((a, b) =>
-  ({ 'A/c': 1, 'Within A/c': 2, 'Cash': 3 }[a.paymentMode] || 9) -
-  ({ 'A/c': 1, 'Within A/c': 2, 'Cash': 3 }[b.paymentMode] || 9)
+  ({ 'A/c': 1, 'Within A/c': 2, 'Cash': 3 }[normalizeSalaryPaymentMode(a.paymentMode)] || 9) -
+  ({ 'A/c': 1, 'Within A/c': 2, 'Cash': 3 }[normalizeSalaryPaymentMode(b.paymentMode)] || 9)
 );
 
-  const tbody = document.querySelector('#salaryTable tbody');
-tbody.innerHTML = '';   // 🔥 CLEAR OLD ROWS BEFORE RENDERING
+  const salaryTableWrap = $('salaryTableWrap');
+  salaryTableWrap.replaceChildren();
+  const templateMarkup = $('salaryTable').outerHTML;
+  const salaryTbodyByCompany = new Map();
+  const salarySerialByCompany = new Map();
+  [...new Set(labs.map(lab => lab.companyName || 'Unassigned'))].forEach(company => {
+    const section = document.createElement('section');
+    section.className = 'card company-data-section';
+    section.dataset.companyName = company;
+    section.style.cssText = 'margin:12px 0;padding:10px';
+    section.innerHTML = '<button type="button" aria-expanded="false" style="width:100%;display:flex;justify-content:space-between;border:0;background:transparent;padding:5px;text-align:left;font:inherit;font-weight:700;cursor:pointer"><span></span><span aria-hidden="true">⌄</span></button><div class="company-data-content" hidden></div>';
+    section.querySelector('button span').textContent = company;
+    const content = section.querySelector('.company-data-content');
+    const templateHolder = document.createElement('div');
+    templateHolder.innerHTML = templateMarkup;
+    const table = templateHolder.firstElementChild;
+    table.removeAttribute('id');
+    table.classList.remove('hidden');
+    table.classList.add('salary-company-table');
+    salaryTbodyByCompany.set(company, table.querySelector('tbody'));
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'table-wrap';
+    tableWrap.appendChild(table);
+    content.appendChild(tableWrap);
+    section.querySelector('button').addEventListener('click', event => {
+      const button = event.currentTarget;
+      const open = button.getAttribute('aria-expanded') === 'true';
+      button.setAttribute('aria-expanded', String(!open));
+      content.hidden = open;
+      button.lastElementChild.textContent = open ? '⌄' : '⌃';
+    });
+    salaryTableWrap.appendChild(section);
+  });
+  const tbodyFor = labour => salaryTbodyByCompany.get(labour.companyName || 'Unassigned');
 
 
 // ===============================
 // 🔢 PAYMENT MODE TOTALS (UI)
 // ===============================
-let totalAc = 0;
-let totalWithinAc = 0;
-let totalCash = 0;
-
   const salaryData = await mapWithConcurrency(labs, 20, async labour => {
     const [attendance, saved] = await Promise.all([
       fetchAttendance(labour.id, month),
@@ -1973,7 +2479,7 @@ let totalCash = 0;
     const totalShift = Object.values(att.shifts || {}).reduce((s,v)=> s + (Number(v)||0), 0);
 
 
-const amtPerShift = Number(saved.amtPerShift ?? l.rate ?? 0);
+const amtPerShift = Number(saved.amtPerShift ?? getLabourRateForMonth(l, month));
 
 
 
@@ -1994,20 +2500,19 @@ const amtPerShift = Number(saved.amtPerShift ?? l.rate ?? 0);
   - jvc
   - other
 );
-function recalcSalaryTotals() {
-
+window.recalcSalaryTotals = function() {
   let totalAc = 0;
   let totalWithinAc = 0;
   let totalCash = 0;
-
-  document.querySelectorAll('#salaryTable tbody tr')
-    .forEach(tr => {
+  const allSalaryRows = [...document.querySelectorAll('.salary-company-table tbody tr')];
+  const salaryRows = allSalaryRows.filter(tr => companyIsSelected(tr.dataset.companyName || 'Unassigned'));
+  allSalaryRows.forEach(tr => {
 
       const paid =
         parseFloat(tr.querySelector('.sal-paid')?.value) || 0;
 
       const mode =
-        tr.querySelector('.sal-paymentMode')?.value || 'Cash';
+        normalizeSalaryPaymentMode(tr.querySelector('.sal-paymentMode')?.value);
 
       const excluded =
         tr.querySelector('.sal-exclude')?.checked;
@@ -2030,23 +2535,24 @@ function recalcSalaryTotals() {
 
   const grandTotal = totalAc + totalWithinAc + totalCash;
   const companyTotals = new Map();
-  document.querySelectorAll('#salaryTable tbody tr').forEach(tr => {
+  salaryRows.forEach(tr => {
     if (tr.querySelector('.sal-exclude')?.checked) return;
-    const code = tr.dataset.companyCode || 'UN';
+    const code = tr.dataset.companyName || tr.dataset.companyCode || 'UN';
     const name = tr.dataset.companyName || 'Unassigned';
     if (!companyTotals.has(code)) companyTotals.set(code, { code, name, ac: 0, within: 0, cash: 0, total: 0 });
     const totals = companyTotals.get(code);
     const paid = parseFloat(tr.querySelector('.sal-paid')?.value) || 0;
     if (paid <= 0) return;
-    const mode = tr.querySelector('.sal-paymentMode')?.value || 'Cash';
+    const mode = normalizeSalaryPaymentMode(tr.querySelector('.sal-paymentMode')?.value);
     if (mode === 'A/c') totals.ac += paid;
     else if (mode === 'Within A/c') totals.within += paid;
     else totals.cash += paid;
     totals.total += paid;
   });
-  companyList.forEach(company => {
-    if (!companyTotals.has(company.code)) companyTotals.set(company.code, {
-      code: company.code, name: company.name, ac: 0, within: 0, cash: 0, total: 0
+  companyList.filter(company => companyIsSelected(company.name)).forEach(company => {
+    const code = company.name || company.code || company.id;
+    if (!companyTotals.has(code)) companyTotals.set(code, {
+      code, name: company.name, ac: 0, within: 0, cash: 0, total: 0
     });
   });
   const companyRows = [...companyTotals.values()]
@@ -2059,21 +2565,24 @@ function recalcSalaryTotals() {
   if (box) {
     box.innerHTML =
       `<table style="border-collapse:collapse;width:100%"><thead><tr><th>Company</th><th>A/c</th><th>Within</th><th>Cash</th><th>Total</th></tr></thead><tbody>${companyRows}</tbody></table>
-       <hr style="margin:6px 0"><div style="font-size:16px"><strong>GRAND TOTAL : ₹ ${grandTotal.toFixed(2)}</strong></div>`;
+       <hr style="margin:6px 0"><div style="font-size:16px"><strong>GRAND TOTAL — ALL COMPANIES : ₹ ${grandTotal.toFixed(2)}</strong></div>`;
   }
-}
+};
 // ✅ ADD TO PAYMENT MODE TOTALS
 
 
 
     const tr = document.createElement('tr');
-tr.dataset.id = l.id;
+    const companyLabel = l.companyName || 'Unassigned';
+    const companySno = (salarySerialByCompany.get(companyLabel) || 0) + 1;
+    salarySerialByCompany.set(companyLabel, companySno);
+    tr.dataset.id = l.id;
 tr.dataset.companyCode = l.companyCode || '';
 tr.dataset.companyName = l.companyName || '';
 tr.dataset.excludeOverride = saved.excludeOverride === true ? 'true' : 'false';
 tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
    tr.innerHTML = `
-<td class="sticky-id">${i+1}</td>
+<td class="sticky-id">${companySno}</td>
 <td class="sticky-name">${l.id} - ${l.name}</td>
 <td class="pf-number-column">${l.pfNo || ''}</td>
 <td class="company-name-column">${escapeHtml(l.companyName || '')}</td>
@@ -2083,7 +2592,7 @@ tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
        data-id="${l.id}"
        type="number"
        step="0.01"
-   value="${Number(saved.amtPerShift ?? l.rate ?? 0).toFixed(2)}"
+value="${Number(saved.amtPerShift ?? getLabourRateForMonth(l, month)).toFixed(2)}"
        style="width:90px">
 </td>
 
@@ -2161,7 +2670,7 @@ tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
 
 <td>
  <input class="sal-paymentMode"
-       value="${l.paymentMode || 'Cash'}"
+       value="${escapeHtml(normalizeSalaryPaymentMode(l.paymentMode))}"
        readonly
        style="width:90px;background:#f5f7fb">
 </td>
@@ -2181,7 +2690,7 @@ tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
 
 `;
 
-tbody.appendChild(tr);
+tbodyFor(l).appendChild(tr);
 // 🔁 Recalculate totals when Exclude checkbox is toggled
 const excludeBox = tr.querySelector('.sal-exclude');
 if (excludeBox) {
@@ -2192,7 +2701,7 @@ if (excludeBox) {
 }
 
 // --- ADD THIS BLOCK TO JUMP TO SEARCH BOX ---
-  document.querySelectorAll('#salaryTable input').forEach(el => {
+  document.querySelectorAll('.salary-company-table input').forEach(el => {
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault(); // Prevents the cursor from staying in the cell
@@ -2207,7 +2716,7 @@ if (excludeBox) {
     });
   });
   // attach event listeners (recalculate whenever a relevant field changes)
-document.querySelectorAll('#salaryTable input, #salaryTable select').forEach(inp => {
+document.querySelectorAll('.salary-company-table input, .salary-company-table select').forEach(inp => {
 
   inp.addEventListener('input', (e) => {
     salaryArrowNavigation = false; // ✅ USER EDIT CONFIRMED
@@ -2231,7 +2740,7 @@ inp.addEventListener('blur', (e) => {
 });
 
   // Force a recalculation pass for every row so Paid column is guaranteed correct after "Show Salary"
-  Array.from(document.querySelectorAll('#salaryTable tbody tr')).forEach(row => {
+  Array.from(document.querySelectorAll('.salary-company-table tbody tr')).forEach(row => {
     const amtInput = row.querySelector('.sal-amt');
     if(amtInput) {
       // call the same handler used by user events; this ensures consistent behavior
@@ -2239,7 +2748,7 @@ inp.addEventListener('blur', (e) => {
     }
   });scrollToElement($('salaryCard'));
 recalcSalaryTotals();
-
+applyCompanyWorkspaceFilter();
 salaryLoading = false;
 btn.disabled = false;
 btn.innerText = "Show Salary";
@@ -2447,7 +2956,7 @@ window.open(url, '_blank');
 async function collectSalaryForMonth(month){
 
   const rows = [];
-  const trs = document.querySelectorAll('#salaryTable tbody tr');
+  const trs = [...document.querySelectorAll('.salary-company-table tbody tr')].filter(tr => companyIsSelected(tr.dataset.companyName || 'Unassigned'));
 
   trs.forEach(tr => {
 
@@ -2473,7 +2982,7 @@ debit: tr.querySelector('.sal-debit')?.value || 0,
 jvc: tr.querySelector('.sal-jvc')?.value || 0,
 other: tr.querySelector('.sal-other')?.value || 0,
 bonus: tr.querySelector('.sal-bonus')?.value || 0,
-paymentMode: tr.querySelector('.sal-paymentMode')?.value || '',
+paymentMode: normalizeSalaryPaymentMode(tr.querySelector('.sal-paymentMode')?.value),
 paidSalary: Math.round(Number(tr.querySelector('.sal-paid')?.value || 0)),
       remarks: tr.querySelector('.sal-remarks')?.value || '',
       companyName: tr.dataset.companyName || 'Unassigned',
@@ -2496,9 +3005,9 @@ async function exportSalaryCSV(){
   const month = $('salaryMonth').value || $('ownerMonth').value; if(!month){ alert('Select month'); return; }
   const rows = await collectSalaryForMonth(month);
 // 🔁 ORDER: A/c FIRST, Cash AFTER
-const acRows = rows.filter(r => r.paymentMode === 'A/c');
-const withinAcRows = rows.filter(r => r.paymentMode === 'Within A/c');
-const cashRows = rows.filter(r => r.paymentMode === 'Cash');
+const acRows = rows.filter(r => normalizeSalaryPaymentMode(r.paymentMode) === 'A/c');
+const withinAcRows = rows.filter(r => normalizeSalaryPaymentMode(r.paymentMode) === 'Within A/c');
+const cashRows = rows.filter(r => normalizeSalaryPaymentMode(r.paymentMode) === 'Cash');
 
 const orderedRows = [...acRows, ...withinAcRows, ...cashRows];
 
@@ -2524,9 +3033,9 @@ async function exportSalaryXLS(){
   const month = $('salaryMonth').value || $('ownerMonth').value; if(!month){ alert('Select month'); return; }
   const rows = await collectSalaryForMonth(month);
 // 🔁 ORDER: A/c FIRST, Cash AFTER
-const acRows = rows.filter(r => r.paymentMode === 'A/c');
-const withinAcRows = rows.filter(r => r.paymentMode === 'Within A/c');
-const cashRows = rows.filter(r => r.paymentMode === 'Cash');
+const acRows = rows.filter(r => normalizeSalaryPaymentMode(r.paymentMode) === 'A/c');
+const withinAcRows = rows.filter(r => normalizeSalaryPaymentMode(r.paymentMode) === 'Within A/c');
+const cashRows = rows.filter(r => normalizeSalaryPaymentMode(r.paymentMode) === 'Cash');
 
 const orderedRows = [...acRows, ...withinAcRows, ...cashRows];
 
@@ -2560,9 +3069,9 @@ async function exportSalaryPDF(){
   const rows = await collectSalaryForMonth(month);
   const companies = [...new Set(rows.map(r => r.companyName || 'Unassigned'))];
   const sections = companies.flatMap(company => [
-    { title: `${company} — A/C PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && r.paymentMode === 'A/c') },
-    { title: `${company} — WITHIN A/C PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && r.paymentMode === 'Within A/c') },
-    { title: `${company} — CASH PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && r.paymentMode === 'Cash') }
+    { title: `${company} — A/C PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && normalizeSalaryPaymentMode(r.paymentMode) === 'A/c') },
+    { title: `${company} — WITHIN A/C PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && normalizeSalaryPaymentMode(r.paymentMode) === 'Within A/c') },
+    { title: `${company} — CASH PAYMENT`, company, rows: rows.filter(r => (r.companyName || 'Unassigned') === company && normalizeSalaryPaymentMode(r.paymentMode) === 'Cash') }
   ]);
   if(rows.length === 0){ alert('No salary data'); return; }
 
@@ -2836,7 +3345,7 @@ const rows = document.querySelectorAll('#labourList tr.lab-row');
 async function saveAttendanceSilentlyBeforeAddingLabour() {
   if (!isOwnerSignedIn()) return;
   const month = $('ownerMonth').value;
-  const rows = document.querySelectorAll('#ownerTable tbody tr[data-id]');
+  const rows = document.querySelectorAll('.owner-company-table tbody tr[data-id]');
   if (!month || !rows.length) return;
   const toSave = {};
   rows.forEach(tr => {
@@ -2846,7 +3355,8 @@ async function saveAttendanceSilentlyBeforeAddingLabour() {
       const value = cell.value.trim().toUpperCase();
       shifts[cell.dataset.day] = value === 'A' ? 0 : (Number(value) || 0);
     });
-    toSave[`${id}_${month}`] = { shifts, rate: Number(getRateForLabour(id)) || null };
+    const companyInfo = companyList.find(item => item.name === (tr.dataset.company || ''));
+    toSave[`${id}_${month}`] = { shifts, rate: Number(getRateForLabour(id)) || null, companyId: companyInfo?.id || '', companyName: companyInfo?.name || '', companyCode: companyInfo?.code || '', labourName: tr.querySelector('.sticky-name')?.textContent.split(' - ').slice(1).join(' - ') || '' };
   });
   if (Object.keys(toSave).length) await saveAttendanceForMonth(toSave);
 }
@@ -2966,11 +3476,11 @@ $('modalIFSC').addEventListener('blur', lookupIFSCBranch);
 function openLabourModal(editId){
   $('labourModal').classList.remove('hidden');
   if(editId){
-    fetchLabourById(editId).then(lab=>{
+    fetchLabourById(editId).then(async lab=>{
       $('labourModalTitle').textContent = 'Edit Labour';
       $('modalUserId').value = lab.isTemporary ? '' : lab.id; $('modalName').value = lab.name; $('modalPwd').value = lab.password; $('modalRate').value = lab.rate;
       $('modalPFNo').value = lab.pfNo || '';
-      loadCompanies(lab.companyId || '');
+      await loadCompanies(lab.companyId || lab.companyCode || lab.companyName || '');
       $('modalPayMode').value = lab.paymentMode || 'Cash';
       $('modalAccountNo').value = lab.accountNo || '';
 $('modalHolderName').value = lab.holderName || '';
@@ -3082,6 +3592,11 @@ const bankName = $('modalBankName').value.trim();
 const branch = $('modalBranch').value.trim();
 const company = companyList.find(item => item.id === $('modalCompany').value);
 
+  if (!company) {
+    alert('Choose a company before saving this labour.');
+    $('modalCompany').focus();
+    return;
+  }
   if(!name){
     alert('Name is required');
     return;
@@ -3091,6 +3606,20 @@ const company = companyList.find(item => item.id === $('modalCompany').value);
   const currentMonth =
     $('ownerMonth').value ||
     new Date().toISOString().slice(0,7);
+
+const companyTimeline = Array.isArray(existingRecord?.companyTimeline) ? existingRecord.companyTimeline.slice() : [];
+if (!companyTimeline.length && existingRecord?.companyName) {
+  companyTimeline.push({
+    effectiveFrom: existingRecord.activeFrom || '0000-01',
+    companyId: existingRecord.companyId || existingRecord.companyCode || existingRecord.companyName,
+    companyName: existingRecord.companyName,
+    companyCode: existingRecord.companyCode || ''
+  });
+}
+const latestCompanyAssignment = companyTimeline.slice().sort((a, b) => String(a.effectiveFrom || '').localeCompare(String(b.effectiveFrom || ''))).at(-1);
+if (!latestCompanyAssignment || String(latestCompanyAssignment.companyName || '').toLowerCase() !== company.name.toLowerCase() || String(latestCompanyAssignment.companyId || '') !== String(company.id || '')) {
+  companyTimeline.push({ effectiveFrom: currentMonth, companyId: company.id, companyName: company.name, companyCode: company.code || '' });
+}
 
 const lab = {
    id,
@@ -3103,6 +3632,7 @@ const lab = {
    companyId: company?.id || '',
    companyName: company?.name || '',
    companyCode: company?.code || '',
+   companyTimeline,
 
    accountNo,
    holderName,
@@ -3164,6 +3694,9 @@ lab.order = existingRecord?.order ?? (maxOrder + 1); // Keep position when editi
   }
 
   $('labourModal').classList.add('hidden');
+  pendingCompanyIds.delete(String(company.id));
+  await loadCompanies(company.id);
+  initializeCompanyWorkspaces();
   await renderLabourList();
   await generateOwnerTable();
 
@@ -3199,6 +3732,8 @@ lab.order = existingRecord?.order ?? (maxOrder + 1); // Keep position when editi
 
   alert('Labours removed');
 
+  await loadCompanies();
+  initializeCompanyWorkspaces();
   await generateOwnerTable();
 await renderLabourList();
 });
@@ -3208,6 +3743,8 @@ async function deleteLabour(id){
   if(!confirm('Delete labour and all data?')) return;
   try{
     await deleteLabourFromFirestore(id);
+    await loadCompanies();
+    initializeCompanyWorkspaces();
     await renderLabourList(); await generateOwnerTable(false); // Don't scroll
     // Do not call renderSalarySheet/renderAdvances, they will reflect the deleted labour when the user switches tabs
     alert('Deleted ' + id);
@@ -3322,6 +3859,12 @@ auth.onAuthStateChanged(user => {
 function daysInMonth(y,m){ return new Date(y,m,0).getDate(); }
 function getDays(monthStr){ const [y,m] = monthStr.split('-').map(Number); const n = daysInMonth(y,m); const arr=[]; for(let d=1; d<=n; d++) arr.push(d); return arr; }
 function getRateForLabour(id){ return 0; }
+function visibleAttendanceRows() {
+  return Array.from(document.querySelectorAll('.owner-company-table tbody tr')).filter(row => {
+    const companySection = row.closest('.company-data-section');
+    return row.style.display !== 'none' && !companySection?.hidden && row.getClientRects().length > 0;
+  });
+}
 // ===============================
 // Salary navigation state (REQUIRED)
 // ===============================
@@ -3372,10 +3915,7 @@ updateAttendanceCounts();
   else if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){ 
     e.preventDefault(); // <-- CRITICAL to stop browser default movement
     
-    const allRows = Array.from(document.querySelectorAll('#ownerTable tbody tr'));
-    
-    // Filter for currently visible rows using computed style
-    const visibleRows = allRows.filter(r => window.getComputedStyle(r).display !== 'none');
+    const visibleRows = visibleAttendanceRows();
     
     const rIdx = visibleRows.indexOf(tr); // index within visible rows
     
@@ -3407,7 +3947,7 @@ function salaryCellKeyHandler(e) {
   const row = el.closest('tr');
   if (!row) return;
 
-  const allRows = Array.from(document.querySelectorAll('#salaryTable tbody tr'));
+  const allRows = visibleSalaryRows();
   const rowIndex = allRows.indexOf(row);
 
   const cellsInRow = Array.from(row.querySelectorAll('.sal-editable'));
@@ -3481,6 +4021,13 @@ function salaryCellKeyHandler(e) {
   }
 
   salaryArrowNavigation = false; // reset
+}
+
+function visibleSalaryRows() {
+  return Array.from(document.querySelectorAll('.salary-company-table tbody tr')).filter(row => {
+    const companySection = row.closest('.company-data-section');
+    return row.style.display !== 'none' && !companySection?.hidden && row.getClientRects().length > 0;
+  });
 }
 
 }
@@ -3558,7 +4105,7 @@ window.addEventListener('load', async ()=>{
 function ownerFilter(){
   const q = document.getElementById('ownerSearch').value.trim().toLowerCase();
 
-  document.querySelectorAll('#ownerTable tbody tr').forEach(tr => {
+  document.querySelectorAll('.owner-company-table tbody tr').forEach(tr => {
     const text = `${tr.innerText} ${tr.dataset.search || ''}`.toLowerCase();
     tr.style.display = (!q || text.includes(q)) ? '' : 'none';
   });
@@ -3598,9 +4145,8 @@ if (useCustom && jumpDateInput && jumpDateInput.value) {
   // OPTION B (fixed date) – uncomment if you want
   // const today = 1;
 
-  // Find first visible (filtered) row
-  const rows = Array.from(document.querySelectorAll('#ownerTable tbody tr'))
-    .filter(r => r.style.display !== 'none');
+  // Find the first row visible in the currently open company folder.
+  const rows = visibleAttendanceRows();
 
   if (!rows.length) return;
 
@@ -3611,88 +4157,36 @@ if (useCustom && jumpDateInput && jumpDateInput.value) {
 
 
   if (targetCell) {
-    targetCell.focus();
+    targetCell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    targetCell.focus({ preventScroll: true });
     setTimeout(() => targetCell.select(), 0);
   }
 });
 // ===== ENTER in Salary search → jump to selected column =====
-document.getElementById('salarySearch').addEventListener('keydown', function (e) {
-document.getElementById('salarySearch').addEventListener('change', function () {
-
-  const useJump = document.getElementById('useSalaryJump').checked;
-  if (!useJump) return;
-
-  const colClass = document.getElementById('salaryJumpColumn').value;
-
-  const rows = Array.from(document.querySelectorAll('#salaryTable tbody tr'))
-    .filter(r => r.style.display !== 'none');
-
-  if (!rows.length) return;
-
-  const row = rows[0];
-  const targetInput = row.querySelector('.' + colClass);
-
-  if (targetInput) {
-    targetInput.focus();
-    setTimeout(() => targetInput.select(), 0);
-  }
-
-});
-document.querySelector('#salaryTable tbody').addEventListener('keydown', function(e){
-
-  if(e.key !== 'Enter') return;
-
-  const target = e.target;
-
-  // check if it is one of the salary inputs
-  if(
-    target.classList.contains('sal-paid') ||
-    target.classList.contains('sal-advance') ||
-    target.classList.contains('sal-other') ||
-    target.classList.contains('sal-short') ||
-    target.classList.contains('sal-extra')
-  ){
-
-    e.preventDefault();
-
-    const searchBox = document.getElementById('salarySearch');
-
-   searchBox.focus();
-
-setTimeout(() => {
-  searchBox.setSelectionRange(0, searchBox.value.length);
-},120);
-
-document.getElementById('salarySearch').addEventListener('focus', function(){
-  setTimeout(()=>{
-    this.setSelectionRange(0, this.value.length);
-  },100);
-});
-  }
-
-});
+const salarySearchInput = document.getElementById('salarySearch');
+salarySearchInput.addEventListener('keydown', function (e) {
   if (e.key !== 'Enter') return;
-
   e.preventDefault();
-
-  const useJump = document.getElementById('useSalaryJump').checked;
-  if (!useJump) return;
+  if (!document.getElementById('useSalaryJump').checked) return;
 
   const colClass = document.getElementById('salaryJumpColumn').value;
-
-  // Find first visible salary row
-  const rows = Array.from(document.querySelectorAll('#salaryTable tbody tr'))
-    .filter(r => r.style.display !== 'none');
-
-  if (!rows.length) return;
-
-  const row = rows[0];
-  const targetInput = row.querySelector('.' + colClass);
-
+  const row = visibleSalaryRows()[0];
+  const targetInput = row?.querySelector('.' + colClass);
   if (targetInput) {
     targetInput.focus();
-    setTimeout(() => targetInput.select(), 0); // ✅ AUTO SELECT
+    targetInput.select();
   }
+});
+salarySearchInput.addEventListener('focus', function () {
+  setTimeout(() => this.select(), 0);
+});
+document.getElementById('salaryTableWrap').addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter') return;
+  const target = e.target;
+  if (!target.matches('.sal-paid, .sal-advance, .sal-other, .sal-short, .sal-extra')) return;
+  e.preventDefault();
+  salarySearchInput.focus();
+  salarySearchInput.select();
 });
 const OUR_ACCOUNT_NUMBER = '0662073000000113';
 const ACCOUNT_SUMMARY_HEADERS = [
@@ -3789,7 +4283,7 @@ function isExcludedInOpenSalarySheet(labourId, month) {
     const salaryMonth = $('salaryMonth')?.value || $('ownerMonth')?.value;
     if (salaryMonth !== month) return false;
 
-    return Array.from(document.querySelectorAll('#salaryTable tbody tr')).some(tr => {
+    return Array.from(document.querySelectorAll('.salary-company-table tbody tr')).some(tr => {
         const inputId = tr.querySelector('.sal-amt')?.dataset.id;
         const displayedId = (tr.querySelector('.sticky-name')?.textContent || '')
             .split(' - ')[0]
@@ -3902,13 +4396,13 @@ async function renderAccountSummary() {
         const companyName = lab.companyName || 'Unassigned';
         const companyId = lab.companyId || lab.companyCode || companyName;
         if (!accountSummaryCompanyRows.has(companyId)) accountSummaryCompanyRows.set(companyId, {
-            id: companyId, name: companyName, otherRows: [], withinRows: []
+            id: companyId, name: companyName, otherRows: [], withinRows: [], otherSno: 1, withinSno: 1
         });
         const companyGroup = accountSummaryCompanyRows.get(companyId);
         if (item.accountType === 'Within Bank') {
             withinBankTotal += salaryAmt;
             const withinRow = [
-                lab.accountNo || '', holderName, withinSno++, salaryAmt.toFixed(2), ''
+                lab.accountNo || '', holderName, companyGroup.withinSno++, salaryAmt.toFixed(2), ''
             ];
             withinBankExportRows.push(withinRow);
             companyGroup.withinRows.push(withinRow);
@@ -3917,7 +4411,7 @@ async function renderAccountSummary() {
         }
 
         otherBankTotal += salaryAmt;
-        const rowNumber = sno++;
+        const rowNumber = companyGroup.otherSno++;
         const row = [
             OUR_ACCOUNT_NUMBER, '', salaryAmt.toFixed(2), lab.ifsc || '',
             lab.accountNo || '', holderName, lab.bankName || '', lab.branch || '',
@@ -3934,12 +4428,23 @@ async function renderAccountSummary() {
     [...accountSummaryCompanyRows.values()].forEach(group => {
         const panel = document.createElement('section');
         panel.className = 'card company-account-panel';
+        panel.dataset.companyName = group.name;
         panel.style.cssText = 'margin:12px 0;padding:12px;';
-        panel.innerHTML = `<h3>${escapeHtml(group.name)}</h3>
-          <h4>Other Bank Account Summary</h4><div class="account-export-actions">${exportButtons(group.id, 'other')}</div>
-          <div class="table-wrap"><table><thead><tr>${ACCOUNT_SUMMARY_HEADERS.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
-          <h4>Within Bank Account Summary</h4><div class="account-export-actions">${exportButtons(group.id, 'within')}</div>
-          <div class="table-wrap"><table><thead><tr>${WITHIN_BANK_HEADERS.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`;
+        panel.innerHTML = `<button type="button" class="company-account-toggle" aria-expanded="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;border:0;background:transparent;padding:4px 2px;text-align:left;font:inherit;font-weight:700;cursor:pointer"><span>${escapeHtml(group.name)}</span><span class="company-account-arrow" aria-hidden="true">⌄</span></button>
+          <div class="company-account-content" hidden>
+            <h4>Other Bank Account Summary</h4><div class="account-export-actions">${exportButtons(group.id, 'other')}</div>
+            <div class="table-wrap"><table><thead><tr>${ACCOUNT_SUMMARY_HEADERS.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
+            <h4>Within Bank Account Summary</h4><div class="account-export-actions">${exportButtons(group.id, 'within')}</div>
+            <div class="table-wrap"><table><thead><tr>${WITHIN_BANK_HEADERS.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>
+          </div>`;
+        const toggle = panel.querySelector('.company-account-toggle');
+        const content = panel.querySelector('.company-account-content');
+        toggle.addEventListener('click', () => {
+            const expanded = toggle.getAttribute('aria-expanded') === 'true';
+            toggle.setAttribute('aria-expanded', String(!expanded));
+            content.hidden = expanded;
+            panel.querySelector('.company-account-arrow').textContent = expanded ? '⌄' : '⌃';
+        });
         const bodies = panel.querySelectorAll('tbody');
         const appendRows = (tbody, values, nameIndex) => values.forEach(row => {
             const tr = document.createElement('tr');
@@ -3959,8 +4464,12 @@ async function renderAccountSummary() {
         host.appendChild(panel);
     });
 
+    applyCompanyWorkspaceFilter();
+    const selectedAccountRows = includedData.filter(item => companyIsSelected(item.lab.companyName || 'Unassigned'));
+    const selectedOtherTotal = selectedAccountRows.filter(item => item.accountType === 'Other Bank').reduce((sum, item) => sum + Number(item.salary?.paid || 0), 0);
+    const selectedWithinTotal = selectedAccountRows.filter(item => item.accountType === 'Within Bank').reduce((sum, item) => sum + Number(item.salary?.paid || 0), 0);
     $('accountTotalBox').innerHTML =
-        `OTHER BANK TOTAL : ₹ ${otherBankTotal.toFixed(2)} &nbsp; | &nbsp; WITHIN BANK TOTAL : ₹ ${withinBankTotal.toFixed(2)}`;
+        `OTHER BANK TOTAL : ₹ ${selectedOtherTotal.toFixed(2)} &nbsp; | &nbsp; WITHIN BANK TOTAL : ₹ ${selectedWithinTotal.toFixed(2)}`;
 }
 
 function getMonthsInDateRange(fromDate, toDate) {
@@ -4047,7 +4556,7 @@ async function renderBonusAttendanceReport() {
   try {
     const labourSnap = await db.collection('labours').get();
     // Firestore document IDs are the canonical labour IDs; document fields must not override them.
-    const labours = labourSnap.docs.map(doc => ({ ...(doc.data() || {}), id: doc.id }));
+    const labours = labourSnap.docs.map(doc => ({ ...(doc.data() || {}), id: doc.id })).filter(labour => companyIsSelected(labour.companyName || 'Unassigned'));
     const normalize = value => String(value ?? '').trim().toLocaleLowerCase();
     const exactMatches = labours.filter(labour =>
       getLabourIdentityKeys(labour).some(key => normalize(key) === searchText) || normalize(labour.name) === searchText
@@ -4214,7 +4723,7 @@ async function renderCurrentMonthBonusLabours() {
   output.classList.remove('hidden');
 
   const labourSnap = await db.collection('labours').get();
-  const allLabours = labourSnap.docs.map(doc => ({ ...(doc.data() || {}), id: doc.id }));
+  const allLabours = labourSnap.docs.map(doc => ({ ...(doc.data() || {}), id: doc.id })).filter(labour => companyIsSelected(labour.companyName || 'Unassigned'));
   const activeLabours = allLabours
     .filter(labour =>
       (!labour.activeFrom || labour.activeFrom <= currentMonth) &&
@@ -4232,11 +4741,10 @@ async function renderCurrentMonthBonusLabours() {
   note.textContent = 'Attendance rule: 1.5 or more shifts = 1 working day; 0.5 and 1 are neutral. Zero, A, and missing attendance count as personal leave. Months with more than 7 consecutive personal leave days are excluded; office leave dates are skipped and attendance breaks the streak.';
   output.appendChild(note);
 
-  const table = document.createElement('table');
-  table.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
-  const body = document.createElement('tbody');
-  table.appendChild(body);
-  output.appendChild(table);
+  const tableTemplate = document.createElement('table');
+  tableTemplate.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
+  const companyTableHost = document.createElement('div');
+  output.appendChild(companyTableHost);
 
   const months = getMonthsInDateRange(fromDate, toDate);
   const labourGroups = getLinkedLabourGroups(activeLabours);
@@ -4254,25 +4762,51 @@ async function renderCurrentMonthBonusLabours() {
   const highestDaysFirst = (a, b) => b.totalDays - a.totalDays;
 
   const renderRows = () => {
-    body.replaceChildren(...bonusEligibleRows.map((item, index) => {
-      const row = document.createElement('tr');
-      [
-        index + 1,
-        item.identityNo,
-        item.name,
-        formatBonusMonthsTwoLines(item.workingMonths),
-        formatBonusDaysTwoLines(item.workingMonths),
-        formatBonusDays(item.totalDays)
-      ].forEach((value, columnIndex) => {
-        const cell = document.createElement('td');
-        if (value.includes?.('<br>')) {
-          cell.className = columnIndex === 3 ? 'bonus-months-cell' : 'bonus-days-cell';
-          cell.innerHTML = value;
-        } else cell.textContent = String(value);
-        row.appendChild(cell);
+    companyTableHost.replaceChildren();
+    const byCompany = new Map();
+    bonusEligibleRows.forEach(item => {
+      const company = item.companyName || 'Unassigned';
+      if (!byCompany.has(company)) byCompany.set(company, []);
+      byCompany.get(company).push(item);
+    });
+    for (const [company, items] of byCompany) {
+      const section = document.createElement('section');
+      section.className = 'card company-data-section';
+      section.dataset.companyName = company;
+      section.style.cssText = 'margin:12px 0;padding:10px';
+      section.innerHTML = '<button type="button" aria-expanded="false" style="width:100%;display:flex;justify-content:space-between;border:0;background:transparent;padding:5px;text-align:left;font:inherit;font-weight:700;cursor:pointer"><span></span><span aria-hidden="true">⌄</span></button><div class="company-data-content" hidden></div>';
+      section.querySelector('button span').textContent = company;
+      const content = section.querySelector('.company-data-content');
+      const table = tableTemplate.cloneNode(false);
+      table.appendChild(tableTemplate.tHead.cloneNode(true));
+      const body = document.createElement('tbody');
+      items.forEach((item, index) => {
+        const row = document.createElement('tr');
+        [index + 1, item.identityNo, item.name, formatBonusMonthsTwoLines(item.workingMonths), formatBonusDaysTwoLines(item.workingMonths), formatBonusDays(item.totalDays)].forEach((value, columnIndex) => {
+          const cell = document.createElement('td');
+          if (value.includes?.('<br>')) {
+            cell.className = columnIndex === 3 ? 'bonus-months-cell' : 'bonus-days-cell';
+            cell.innerHTML = value;
+          } else cell.textContent = String(value);
+          row.appendChild(cell);
+        });
+        body.appendChild(row);
       });
-      return row;
-    }));
+      table.appendChild(body);
+      const tableWrap = document.createElement('div');
+      tableWrap.className = 'table-wrap';
+      tableWrap.appendChild(table);
+      content.appendChild(tableWrap);
+      section.querySelector('button').addEventListener('click', event => {
+        const button = event.currentTarget;
+        const open = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!open));
+        content.hidden = open;
+        button.lastElementChild.textContent = open ? '⌄' : '⌃';
+      });
+      companyTableHost.appendChild(section);
+    }
+    applyCompanyWorkspaceFilter();
   };
 
   for (const [groupIndex, identityGroup] of labourGroups.entries()) {
@@ -4331,6 +4865,7 @@ async function renderCurrentMonthBonusLabours() {
       id: labour.id,
       identityNo: [...new Set([pfNo, ...idNumbers].filter(Boolean))].join(' / '),
       name: labour.name || '',
+      companyName: labour.companyName || 'Unassigned',
       workingMonths,
       totalDays
     };
@@ -4370,8 +4905,14 @@ $('showCurrentMonthLabours').onclick = async () => {
   }
 };
 
+function getActiveBonusRows() {
+  return bonusEligibleRows.filter(row => companyIsSelected(row.companyName || 'Unassigned'));
+}
+function getActiveBonusPdfRows() {
+  return bonusPdfRows.filter(row => companyIsSelected(row.companyName || 'Unassigned'));
+}
 function requireBonusEligibleRows() {
-  if (bonusEligibleRows.length) return true;
+  if (getActiveBonusRows().length) return true;
   alert('Click Current Month Labour first to prepare the Bonus Report export.');
   return false;
 }
@@ -4381,7 +4922,7 @@ $('exportBonusCSV').onclick = () => {
   const headers = ['S.No', 'PF/ID No', 'Name', 'Working Months', 'Working Days (by month)', 'Total Days'];
   const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
   const csvRows = [headers.map(csvCell).join(',')];
-  bonusEligibleRows.forEach((row, index) => csvRows.push([
+  getActiveBonusRows().forEach((row, index) => csvRows.push([
     index + 1,
     row.identityNo,
     row.name,
@@ -4397,7 +4938,7 @@ $('exportBonusXLS').onclick = () => {
   const table = document.createElement('table');
   table.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
   const body = document.createElement('tbody');
-  bonusEligibleRows.forEach((row, index) => {
+  getActiveBonusRows().forEach((row, index) => {
     const tr = document.createElement('tr');
     [index + 1, row.identityNo, row.name,
       formatBonusMonthsTwoLines(row.workingMonths),
@@ -4420,7 +4961,7 @@ $('exportBonusXLS').onclick = () => {
     alert('Click Current Month Labour first to prepare the Bonus Report PDF.');
     return;
   }
-  if (!bonusPdfRows.length) {
+  if (!getActiveBonusPdfRows().length) {
     alert('No eligible labour days are available in this date range.');
     return;
   }
@@ -4439,7 +4980,7 @@ $('exportBonusXLS').onclick = () => {
   printable.id = 'bonusPrintRoot';
   document.head.appendChild(printStyle);
   const rowsPerPage = 15;
-  const pageCount = Math.max(1, Math.ceil(bonusPdfRows.length / rowsPerPage));
+  const pageCount = Math.max(1, Math.ceil(getActiveBonusPdfRows().length / rowsPerPage));
   for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
     const page = document.createElement('section');
     page.className = 'bonus-pdf-page';
@@ -4454,7 +4995,7 @@ $('exportBonusXLS').onclick = () => {
     table.className = 'bonus-print-table';
     table.innerHTML = '<colgroup><col style="width:8mm"><col style="width:29mm"><col style="width:50mm"><col style="width:52mm"><col style="width:120mm"><col style="width:22mm"></colgroup><thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
     const body = document.createElement('tbody');
-    const pageRows = bonusPdfRows.slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
+    const pageRows = getActiveBonusPdfRows().slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
     pageRows.forEach((labour, rowIndex) => {
       const tr = document.createElement('tr');
       [pageIndex * rowsPerPage + rowIndex + 1, labour.identityNo, labour.name,
@@ -4583,7 +5124,7 @@ function applySalaryImportGrid(grid, sourceLabel = 'Excel') {
   if (grid[1]?.length > 17) columns.esi = 17; // R2 = ESI
   if (grid[0]?.length > 22) columns.netSalary = 22; // W1 = Net Salary, imported into JVC as requested
 
-  const salaryRows = Array.from(document.querySelectorAll('#salaryTable tbody tr'));
+  const salaryRows = Array.from(document.querySelectorAll('.salary-company-table tbody tr'));
   let matchedCount = 0;
   const firstDataRow = headerIndex + (hasSubheaderRow ? 2 : 1);
   grid.slice(firstDataRow).forEach(values => {
@@ -4657,6 +5198,7 @@ document.getElementById('uploadExcel').addEventListener('change', async function
 });
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 </body>
 </html>
 
