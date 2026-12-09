@@ -4022,14 +4022,13 @@ function salaryCellKeyHandler(e) {
 
   salaryArrowNavigation = false; // reset
 }
+}
 
 function visibleSalaryRows() {
   return Array.from(document.querySelectorAll('.salary-company-table tbody tr')).filter(row => {
     const companySection = row.closest('.company-data-section');
     return row.style.display !== 'none' && !companySection?.hidden && row.getClientRects().length > 0;
   });
-}
-
 }
 
 
@@ -4170,9 +4169,10 @@ salarySearchInput.addEventListener('keydown', function (e) {
   if (!document.getElementById('useSalaryJump').checked) return;
 
   const colClass = document.getElementById('salaryJumpColumn').value;
-  const row = visibleSalaryRows()[0];
-  const targetInput = row?.querySelector('.' + colClass);
+  const row = visibleSalaryRows().find(item => item.querySelector('.' + colClass + ':not([readonly]):not(:disabled)'));
+  const targetInput = row?.querySelector('.' + colClass + ':not([readonly]):not(:disabled)');
   if (targetInput) {
+    targetInput.scrollIntoView({block:'nearest',inline:'nearest'});
     targetInput.focus();
     targetInput.select();
   }
@@ -4181,12 +4181,33 @@ salarySearchInput.addEventListener('focus', function () {
   setTimeout(() => this.select(), 0);
 });
 document.getElementById('salaryTableWrap').addEventListener('keydown', function (e) {
-  if (e.key !== 'Enter') return;
   const target = e.target;
-  if (!target.matches('.sal-paid, .sal-advance, .sal-other, .sal-short, .sal-extra')) return;
-  e.preventDefault();
-  salarySearchInput.focus();
-  salarySearchInput.select();
+  if (!target.matches('.salary-company-table .sal-editable')) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    salaryInputsChanged({target});
+    salarySearchInput.focus();
+    salarySearchInput.select();
+    return;
+  }
+  if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) return;
+  const row = target.closest('tr');
+  const cells = [...row.querySelectorAll('.sal-editable')];
+  const col = cells.indexOf(target);
+  const rows = visibleSalaryRows();
+  const rowIndex = rows.indexOf(row);
+  let next = null;
+  if (e.key === 'ArrowLeft') next = cells[col - 1];
+  if (e.key === 'ArrowRight') next = cells[col + 1];
+  if (e.key === 'ArrowUp' && rowIndex > 0) next = rows[rowIndex - 1].querySelectorAll('.sal-editable')[col];
+  if (e.key === 'ArrowDown' && rowIndex >= 0 && rowIndex < rows.length - 1) next = rows[rowIndex + 1].querySelectorAll('.sal-editable')[col];
+  if (next) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    next.scrollIntoView({block:'nearest',inline:'nearest'});
+    next.focus();
+    next.select();
+  }
 });
 const OUR_ACCOUNT_NUMBER = '0662073000000113';
 const ACCOUNT_SUMMARY_HEADERS = [
