@@ -1228,6 +1228,22 @@ async function fetchAttendance(labId, month){
   const d = await db.collection('attendance').doc(id).get();
   return d.exists ? d.data() : {shifts:{}, rate: null};
 }
+async function hasAttendanceInLastFourDays(labId){
+  const today = new Date();
+  const recent = [];
+  for (let offset = 0; offset < 4; offset++) {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+    const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    recent.push({month, day: String(date.getDate())});
+  }
+  const months = [...new Set(recent.map(item => item.month))];
+  const snapshots = await Promise.all(months.map(month => fetchAttendance(labId, month)));
+  const byMonth = new Map(months.map((month, index) => [month, snapshots[index]]));
+  return recent.some(({month, day}) => {
+    const value = byMonth.get(month)?.shifts?.[day];
+    return String(value ?? '').trim().toUpperCase() !== 'A' && Number(value) > 0;
+  });
+}
 
 function getLabourIdentityKeys(labour) {
   return [...new Set([labour.id, labour.labourId, labour.pfNo, ...(Array.isArray(labour.identityKeys) ? labour.identityKeys : [])]
@@ -2425,6 +2441,7 @@ const labs = (await fetchAllLabours()).sort((a, b) =>
   ({ 'A/c': 1, 'Within A/c': 2, 'Cash': 3 }[normalizeSalaryPaymentMode(a.paymentMode)] || 9) -
   ({ 'A/c': 1, 'Within A/c': 2, 'Cash': 3 }[normalizeSalaryPaymentMode(b.paymentMode)] || 9)
 );
+const recentAttendanceById = new Map(await Promise.all(labs.map(async labour => [String(labour.id), await hasAttendanceInLastFourDays(labour.id)])));
 
   const salaryTableWrap = $('salaryTableWrap');
   salaryTableWrap.replaceChildren();
@@ -2580,6 +2597,7 @@ window.recalcSalaryTotals = function() {
 tr.dataset.companyCode = l.companyCode || '';
 tr.dataset.companyName = l.companyName || '';
 tr.dataset.excludeOverride = saved.excludeOverride === true ? 'true' : 'false';
+tr.dataset.recentAttendance = recentAttendanceById.get(String(l.id)) ? 'true' : 'false';
 tr.dataset.search = `${l.id} ${l.name || ''} ${l.pfNo || ''}`.toLowerCase();
    tr.innerHTML = `
 <td class="sticky-id">${companySno}</td>
@@ -2804,11 +2822,11 @@ const calcPaid = totalAmt - deductions + bonus;
   const calculatedPaidSalary = Math.round(calcPaid);
   if(paidInp){
  paidInp.value = calculatedPaidSalary;}
-  // Salary Sheet auto-exclusion is based only on paid salary below ₹1,000.
-  // No-work deactivation is handled separately in Manage Labours.
+  // Auto-exclude fewer than 5 shifts unless the labourer attended during the
+  // most recent four calendar days, even when those days fall in another month.
   const excludeBox = row.querySelector('.sal-exclude');
   if (excludeBox && row.dataset.excludeOverride !== 'true') {
-    excludeBox.checked = calculatedPaidSalary < 1000;
+    excludeBox.checked = totalShift < 5 && row.dataset.recentAttendance !== 'true';
   }
 
   // ensure amtPerShift remains nicely formatted
