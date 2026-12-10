@@ -1530,6 +1530,7 @@ function applyCompanyWorkspaceFilter() {
 }
 
 let attendanceCellsCountedAfterReset = null;
+let resetNextTabAfterLabourAdd = false;
 function switchTab(tabName, renderContent = true) {
     // 1. Hide all content and remove active class from all buttons
     document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
@@ -1572,6 +1573,24 @@ function switchTab(tabName, renderContent = true) {
     renderCashSummary();
 
 }
+       const resetTabScroll = () => {
+         if (!content || content.classList.contains('hidden')) return;
+         content.querySelectorAll('.table-wrap, .company-table-list, #ownerTableWrap, #salaryTableWrap').forEach(container => {
+           container.scrollTop = 0;
+           container.scrollLeft = 0;
+         });
+         const activeCompanySection = content.closest('.company-workspace-content')?.closest('.company-workspace-section');
+         const scrollTarget = activeCompanySection || content;
+         const top = scrollTarget.getBoundingClientRect().top + window.scrollY - 4;
+         window.scrollTo({top: Math.max(0, top), behavior: 'auto'});
+       };
+       requestAnimationFrame(() => requestAnimationFrame(resetTabScroll));
+       setTimeout(resetTabScroll, 300);
+       if (resetNextTabAfterLabourAdd) {
+         setTimeout(resetTabScroll, 900);
+         setTimeout(resetTabScroll, 1500);
+         resetNextTabAfterLabourAdd = false;
+       }
     }
 }
 
@@ -2764,7 +2783,18 @@ inp.addEventListener('blur', (e) => {
       // call the same handler used by user events; this ensures consistent behavior
       salaryInputsChanged({ target: amtInput });
     }
-  });$('salaryCard')?.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.querySelectorAll('#salaryTableWrap .table-wrap, #salaryTableWrap').forEach(container => {
+      container.scrollTop = 0;
+      container.scrollLeft = 0;
+    });
+    const salaryCard = $('salaryCard');
+    if (salaryCard) {
+      const top = salaryCard.getBoundingClientRect().top + window.scrollY - 10;
+      window.scrollTo({top: Math.max(0, top), behavior: 'auto'});
+    }
+  }));
 recalcSalaryTotals();
 applyCompanyWorkspaceFilter();
 salaryLoading = false;
@@ -2938,33 +2968,58 @@ async function exportShiftPDF(){
   const month = $('ownerMonth').value; if(!month){ alert('Select month'); return; }
   const { rows, labs } = await collectAttendanceForMonth(month);
   const days = getDays(month);
-  let html = `<html><head><meta charset="utf-8"><title>Shifts ${month}</title><style>${pdfWatermarkStyles()}table { width:100%; border-collapse:collapse; font-size:10px; }
-thead { display: table-header-group; }
-tr { page-break-inside: avoid; }
-th, td { border:1px solid #333; padding:4px; text-align:center; }
-th { background:#eee; }
-td.left { text-align:left; padding-left:6px; }
-</style></head><body>${pdfWatermarkMarkup()}<main><h2>Labour Shifts — ${month}</h2>`;
-
-  if(rows.length === 0){ html += '<p>No shift data for selected month.</p>'; } else {
-    html += '<table><thead><tr><th>S.No</th><th>User ID</th><th>Name</th>' + days.map(d=>`<th>${d}</th>`).join('') + '<th>Total</th></tr></thead><tbody>';
-    rows.forEach(r => {
-      let total = 0;
-      const shiftCells = days.map(d => {
-        const v = Number(r.shifts[d] !== undefined ? r.shifts[d] : 0) || 0;
-        total += v;
-        return `<td>${v.toFixed(2)}</td>`; // Format shift values to 2 decimals
-      }).join('');
-      html += `<tr><td>${r.sno}</td><td>${r.id}</td><td class="left">${r.name}</td>${shiftCells}<td>${Number(total).toFixed(2)}</td></tr>`;
+  const JsPDF = window.jspdf?.jsPDF || window.jsPDF;
+  if (!JsPDF) { alert('PDF generator is unavailable. Reload the portal and try again.'); return; }
+  const pdf = new JsPDF({orientation:'landscape',unit:'mm',format:'a4',compress:true});
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const margin = 5;
+  const usableWidth = pageWidth - margin * 2;
+  const serialWidth = 8, idWidth = 19, nameWidth = 42, totalWidth = 13;
+  const dayWidth = (usableWidth - serialWidth - idWidth - nameWidth - totalWidth) / days.length;
+  const headerHeight = 8, rowHeight = 7;
+  const rowsPerPage = 23;
+  const pageTotal = Math.max(1, Math.ceil(rows.length / rowsPerPage));
+  for (let page = 0; page < pageTotal; page++) {
+    if (page) pdf.addPage('a4','landscape');
+    const pageRows = rows.slice(page * rowsPerPage, (page + 1) * rowsPerPage);
+    pdf.setFont('helvetica','bold'); pdf.setFontSize(13);
+    pdf.text(`Labour Shifts - ${formatMonthName(month)}`, pageWidth / 2, 10, {align:'center'});
+    pdf.setFontSize(5.2);
+    const headers = ['S.No','User ID','Name', ...days.map(String), 'Total'];
+    const widths = [serialWidth,idWidth,nameWidth,...days.map(()=>dayWidth),totalWidth];
+    let x = margin, y = 16;
+    headers.forEach((label,index) => {
+      pdf.setFillColor(242,236,237); pdf.setDrawColor(130,130,130);
+      pdf.rect(x,y,widths[index],headerHeight,'FD');
+      pdf.text(String(label),x + widths[index]/2,y + 5.4,{align:'center',maxWidth:widths[index]-0.8});
+      x += widths[index];
     });
-    html += '</tbody></table>';
+    if (!rows.length) {
+      pdf.setFontSize(10); pdf.text('No shift data for selected month.',margin,32);
+      continue;
+    }
+    pdf.setFont('helvetica','normal');
+    pageRows.forEach((row,rowIndex) => {
+      const values = [String(row.sno),String(row.id || ''),String(row.name || ''),...days.map(day => {
+        const value = Number(row.shifts?.[day] ?? 0) || 0;
+        return value.toFixed(2);
+      })];
+      const total = days.reduce((sum,day)=>sum+(Number(row.shifts?.[day] ?? 0)||0),0);
+      values.push(total.toFixed(2));
+      y = 16 + headerHeight + rowIndex * rowHeight;
+      x = margin;
+      values.forEach((value,index) => {
+        const width = widths[index];
+        pdf.setDrawColor(170,170,170);
+        if (rowIndex % 2 === 0) { pdf.setFillColor(250,244,245); pdf.rect(x,y,width,rowHeight,'FD'); }
+        else pdf.rect(x,y,width,rowHeight,'D');
+        pdf.text(value,x + (index === 2 ? 1 : width/2),y + 4.8,{align:index === 2 ? 'left' : 'center',maxWidth:width-1});
+        x += width;
+      });
+    });
   }
-  html += '</main></body></html>';
-const blob = new Blob([html], { type: 'text/html' });
-const url = URL.createObjectURL(blob);
-
-// 🔑 OPEN IN NEW TAB (NOT DOWNLOAD AS PDF)
-window.open(url, '_blank');
+  try { await addLogoWatermarkToPdf(pdf); } catch (_) {}
+  pdf.save(`shifts_${month}.pdf`);
 
 }
 
@@ -3528,6 +3583,12 @@ $('modalBankName').value = '';
 
     delete $('labourModal').dataset.edit;
     scrollToElement($('labourModal'));
+    requestAnimationFrame(() => {
+      const userIdInput = $('modalUserId');
+      userIdInput?.scrollIntoView({behavior:'smooth', block:'center'});
+      userIdInput?.focus({preventScroll:true});
+      userIdInput?.select();
+    });
   }
 }
 async function openEditLabour(id){
@@ -3716,7 +3777,13 @@ lab.order = existingRecord?.order ?? (maxOrder + 1); // Keep position when editi
   await loadCompanies(company.id);
   initializeCompanyWorkspaces();
   await renderLabourList();
-  await generateOwnerTable();
+  await generateOwnerTable(false);
+  resetNextTabAfterLabourAdd = true;
+  requestAnimationFrame(() => {
+    const addButton = $('addLabour');
+    addButton?.scrollIntoView({behavior:'smooth', block:'center'});
+    addButton?.focus({preventScroll:true});
+  });
 
 };document.addEventListener('click', async (e) => {
 
