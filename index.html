@@ -2764,7 +2764,7 @@ inp.addEventListener('blur', (e) => {
       // call the same handler used by user events; this ensures consistent behavior
       salaryInputsChanged({ target: amtInput });
     }
-  });scrollToElement($('salaryCard'));
+  });$('salaryCard')?.scrollIntoView({behavior:'smooth', block:'start'});
 recalcSalaryTotals();
 applyCompanyWorkspaceFilter();
 salaryLoading = false;
@@ -3119,7 +3119,7 @@ async function exportSalaryPDF(){
         <tr class="section-header"><th colspan="16">${section.title}</th></tr>
         ${headerRow}
       </thead><tbody>
-        ${section.rows.map(renderSalaryRow).join('')}${subtotal}
+        ${section.rows.map((r, index) => renderSalaryRow({...r, sno: index + 1})).join('')}${subtotal}
       </tbody></table>
     </section>`;
   }).join('');
