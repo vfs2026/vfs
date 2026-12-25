@@ -545,6 +545,8 @@ table thead th.sticky-check{
                  title="Search Manage Labours by ID, name or PF number"
                  oninput="filterLabourMaster()"
                  style="background:#fff8d6;border:2px solid #e2b52b;border-radius:6px;padding:7px">
+          <button id="showLabourBankList">Show Monthly Account List</button>
+          <button id="exportLabourBankList">Download Account List</button>
           <button id="addLabour">Add Labour</button>
         </div>
         <div class="small muted" style="margin:6px 0 10px">Highlighted search filters the master list by ID, name or PF number.</div>
@@ -556,6 +558,8 @@ table thead th.sticky-check{
           <div class="small-note">Drag rows to reorder when reorder is enabled.</div>
         </div>
 
+        <div style="margin:8px 0"><label for="labourBankMonth">Account list month</label> <input type="month" id="labourBankMonth"></div>
+        <div id="labourBankList" hidden></div>
         <div id="labourList"></div>
     </div>
     
@@ -581,9 +585,9 @@ table thead th.sticky-check{
 
   <div class="card hidden" id="labourModal">
     <h3 id="labourModalTitle">Add Labour</h3>
-    <label>User ID (leave blank until assigned)</label><input id="modalUserId" placeholder="Leave blank for temporary labour"><br>
+    <label>User ID (leave blank until assigned)</label><input id="modalUserId" placeholder="Leave blank for temporary labour" autocapitalize="characters" style="text-transform:uppercase"><br>
     <div class="small muted" style="margin:2px 0 8px">A temporary labour will appear in Attendance by name. Later, edit this labour and enter the permanent User ID to keep the saved attendance.</div>
-    <label>Name</label><input id="modalName"><br>
+    <label>Name</label><input id="modalName" autocapitalize="characters" style="text-transform:uppercase"><br>
     <label>Password</label><input id="modalPwd"><br>
     <label>Rate per shift (₹)</label><input id="modalRate" type="number" min="0" step="0.01"><br>
     <label>Company</label>
@@ -979,7 +983,7 @@ async function renderCompanyHistory() {
           const shifts = entry.attendance?.shifts || {};
           const totalShifts = Object.values(shifts).reduce((sum, value) => sum + Math.max(0, Number(value) || 0), 0);
           const tr = document.createElement('tr');
-          [index + 1, entry.id, entry.name, totalShifts.toFixed(2), entry.salary ? Number(entry.salary.monthlyAdvance || 0).toFixed(2) : '—', entry.salary ? Number(entry.salary.bonus || 0).toFixed(2) : '—', entry.salary ? Number(entry.salary.paid || 0).toFixed(2) : '—', entry.salary?.paymentMode || '—'].forEach(value => {
+          [index + 1, entry.id, entry.name, totalShifts.toFixed(2), entry.salary ? Number(entry.salary.monthlyAdvance || 0).toFixed(2) : '—', entry.salary ? Number(entry.salary.bonus || 0).toFixed(2) : '—', entry.salary ? getSavedNetSalary(entry.salary).toFixed(2) : '—', entry.salary?.paymentMode || '—'].forEach(value => {
             const cell = document.createElement('td');
             cell.textContent = String(value);
             tr.appendChild(cell);
@@ -1366,6 +1370,32 @@ function getLabourRateForMonth(labour, month){
   const rate = effective.length ? Number(effective[effective.length - 1].rate) : Number(labour?.rate);
   return Number.isFinite(rate) ? rate : 0;
 }
+function getPfDeduction(record = {}){
+  const hasSplitPf = record.pf1 != null || record.esi != null;
+  return hasSplitPf
+    ? (Number(record.pf1) || 0) + (Number(record.esi) || 0)
+    : (Number(record.pf) || 0);
+}
+function calculateNetSalary({totalAmt=0, monthlyAdvance=0, mess=0, uf=0, pf=0, debit=0, jvc=0, other=0, bonus=0} = {}){
+  const gross = Number(totalAmt) || 0;
+  const deductions = [monthlyAdvance,mess,uf,pf,debit,jvc,other]
+    .reduce((sum, value) => sum + (Number(value) || 0), 0);
+  return Math.round(gross - deductions + (Number(bonus) || 0));
+}
+function getSavedNetSalary(record = {}){
+  if (record.totalAmt == null) return Number(record.paid ?? record.paidSalary ?? 0) || 0;
+  return calculateNetSalary({
+    totalAmt:record.totalAmt,
+    monthlyAdvance:record.monthlyAdvance,
+    mess:record.mess,
+    uf:record.uf,
+    pf:getPfDeduction(record),
+    debit:record.debit,
+    jvc:record.jvc,
+    other:record.other,
+    bonus:record.bonus
+  });
+}
 async function saveSalaryRecord(labId, month, payload){
   const id = `${labId}_${month}`;
   await db.collection('salaries').doc(id).set(payload, {merge:true});
@@ -1647,10 +1677,17 @@ async function renderCashSummary(){
   cashCoverRows = records.filter(({lab,saved}) => !saved.excludeFromExport && !saved.exclude && normalizeSalaryPaymentMode(saved.paymentMode || lab.paymentMode) === 'Cash').map(({lab,saved,attendance}) => {
     const shift = Object.values(attendance.shifts || {}).reduce((sum,value)=>sum+(Number(value)||0),0);
     const rate = Number(saved.amtPerShift ?? getLabourRateForMonth(lab, month)) || 0;
-    return {name:lab.name, monthLabel:new Date(`${month}-01T00:00:00`).toLocaleString('en-IN',{month:'long',year:'numeric'}), month, shift, rate, total:Number(saved.totalAmt ?? shift*rate)||0, mess:Number(saved.mess)||0, advance:Number(saved.monthlyAdvance)||0, uf:Number(saved.uf)||0, pf1:Number(saved.pf1)||0, esi:Number(saved.esi)||0, pf:Number(saved.pf)||0, debit:Number(saved.debit)||0, jvc:Number(saved.jvc)||0, other:Number(saved.other)||0, paid:Number(saved.paid ?? saved.paidSalary ?? 0)||0};
-  });
+    const pf1 = Number(saved.pf1)||0, esi = Number(saved.esi)||0;
+    const pf = getPfDeduction(saved);
+    const total = Number(saved.totalAmt ?? shift*rate) || 0;
+    const advance = Number(saved.monthlyAdvance)||0, mess = Number(saved.mess)||0, uf = Number(saved.uf)||0;
+    const debit = Number(saved.debit)||0, jvc = Number(saved.jvc)||0, other = Number(saved.other)||0;
+    const bonus = Number(saved.bonus)||0;
+    const paid = calculateNetSalary({totalAmt:total,monthlyAdvance:advance,mess,uf,pf,debit,jvc,other,bonus});
+    return {name:lab.name, monthLabel:new Date(`${month}-01T00:00:00`).toLocaleString('en-IN',{month:'long',year:'numeric'}), month, shift, rate, total, mess, advance, uf, pf1, esi, pf, debit, jvc, other, paid};
+  }).sort((a,b) => b.paid - a.paid);
   const list = document.getElementById('cashSummaryList');
-  list.innerHTML = cashCoverRows.length ? `<table><thead><tr><th>S.No</th><th>Name</th><th>Shift</th><th>Amt/Shift</th><th>Mess</th><th>Advance</th><th>Total Deduction</th><th>Net Amount</th></tr></thead><tbody>${cashCoverRows.map((row,index)=>`<tr><td>${index+1}</td><td>${escapeHtml(row.name)}</td><td>${row.shift.toFixed(2)}</td><td>₹ ${row.rate.toFixed(2)}</td><td>₹ ${row.mess.toFixed(2)}</td><td>₹ ${row.advance.toFixed(2)}</td><td>₹ ${(row.advance+row.mess+row.uf+row.pf1+row.esi+row.pf+row.debit+row.jvc+row.other).toFixed(2)}</td><td>₹ ${row.paid.toFixed(2)}</td></tr>`).join('')}</tbody></table>` : '<p class="small muted">No included cash-paid labourers found for this company and month. Save the salary sheet first if you need current salary amounts.</p>';
+  list.innerHTML = cashCoverRows.length ? `<table><thead><tr><th>S.No</th><th>Name</th><th>Shift</th><th>Amt/Shift</th><th>Mess</th><th>Advance</th><th>Total Deduction</th><th>Net Amount</th></tr></thead><tbody>${cashCoverRows.map((row,index)=>`<tr><td>${index+1}</td><td>${escapeHtml(row.name)}</td><td>${row.shift.toFixed(2)}</td><td>₹ ${row.rate.toFixed(2)}</td><td>₹ ${row.mess.toFixed(2)}</td><td>₹ ${row.advance.toFixed(2)}</td><td>₹ ${(row.advance+row.mess+row.uf+row.pf+row.debit+row.jvc+row.other).toFixed(2)}</td><td>₹ ${row.paid.toFixed(2)}</td></tr>`).join('')}</tbody></table>` : '<p class="small muted">No included cash-paid labourers found for this company and month. Save the salary sheet first if you need current salary amounts.</p>';
 }
 
 
@@ -1776,6 +1813,9 @@ html += `
     if (!groupedRows.has(company)) groupedRows.set(company, []);
     groupedRows.get(company).push(row);
   });
+  groupedRows.forEach(rows => rows.sort((a, b) =>
+    (Number(b.querySelector('.rowTotal')?.textContent) || 0) - (Number(a.querySelector('.rowTotal')?.textContent) || 0)
+  ));
   const headerTemplate = sourceTable.tHead.cloneNode(true);
   const footerTemplate = sourceTable.tFoot.cloneNode(true);
   const companyMarkup = document.createDocumentFragment();
@@ -2017,6 +2057,16 @@ shifts[d] = (v === 'A') ? 0 : (Number(v) || 0);
   });
   try {
     await saveAttendanceForMonth(toSave);
+    document.querySelectorAll('.owner-company-table tbody').forEach(tbody => {
+      const rows = [...tbody.querySelectorAll('tr[data-id]')].sort((a,b) =>
+        (Number(b.querySelector('.rowTotal')?.textContent) || 0) - (Number(a.querySelector('.rowTotal')?.textContent) || 0)
+      );
+      rows.forEach((row,index) => {
+        tbody.appendChild(row);
+        const serial = row.querySelector('.sticky-id');
+        if (serial) serial.textContent = index + 1;
+      });
+    });
     alert('Attendance saved to Firestore.');
   } catch(err){
     alert('Save failed: ' + err.message);
@@ -2168,14 +2218,13 @@ const amtPerShift = Number(saved.amtPerShift ?? getLabourRateForMonth(l, month))
 
   const mess = Number(saved.mess||0);
   const uf = Number(saved.uf||0);
-  const pf = Number(saved.pf||0);
+  const pf = getPfDeduction(saved);
   const debit = Number(saved.debit||0);
   const jvc = Number(saved.jvc||0);
   const other = Number(saved.other||0);
   const monthlyAdvance = Number(saved.monthlyAdvance || 0);
 
-  const paidToShow =
-    totalAmt - monthlyAdvance - mess - uf - pf - debit - jvc - other;
+  const paidToShow = calculateNetSalary({totalAmt,monthlyAdvance,mess,uf,pf,debit,jvc,other,bonus:saved.bonus});
 
   const tr = document.createElement('tr');
 
@@ -2422,6 +2471,16 @@ const payload = {
 
   try {
     await batch.commit();
+    document.querySelectorAll('.salary-company-table tbody').forEach(tbody => {
+      const rows = [...tbody.querySelectorAll('tr')].sort((a,b) =>
+        (Number(b.querySelector('.sal-paid')?.value) || 0) - (Number(a.querySelector('.sal-paid')?.value) || 0)
+      );
+      rows.forEach((row,index) => {
+        tbody.appendChild(row);
+        const serial = row.querySelector('.sticky-id');
+        if (serial) serial.textContent = index + 1;
+      });
+    });
     if (!$('accountTabContent').classList.contains('hidden')) {
       $('accountMonth').value = month;
       await renderAccountSummary();
@@ -2519,23 +2578,19 @@ const amtPerShift = Number(saved.amtPerShift ?? getLabourRateForMonth(l, month))
 
 
 
-    const mess = Number(saved.mess||0), uf = Number(saved.uf||0), pf = Number(saved.pf||0);
+  const mess = Number(saved.mess||0), uf = Number(saved.uf||0);
+  const legacyPf = saved.pf1 == null && saved.esi == null ? Number(saved.pf||0) : 0;
+  const pf1 = Number(saved.pf1 ?? legacyPf) || 0;
+  const esi = Number(saved.esi || 0);
+  const pf = getPfDeduction(saved);
     const debit = Number(saved.debit||0), jvc = Number(saved.jvc||0), other = Number(saved.other||0);
     const monthlyAdvance = Number(saved.monthlyAdvance || 0);
+  const bonus = Number(saved.bonus || 0);
 
 
     // create row — set inputs with 2-decimal formatting so user sees consistent values
     const totalAmt = Number((amtPerShift * totalShift));
-   const paidToShow = Number(
-  totalAmt
-  - monthlyAdvance
-  - mess
-  - uf
-  - pf
-  - debit
-  - jvc
-  - other
-);
+   const paidToShow = calculateNetSalary({totalAmt,monthlyAdvance,mess,uf,pf,debit,jvc,other,bonus});
 window.recalcSalaryTotals = function() {
   let totalAc = 0;
   let totalWithinAc = 0;
@@ -2668,19 +2723,19 @@ value="${Number(saved.amtPerShift ?? getLabourRateForMonth(l, month)).toFixed(2)
 
 <td>
   <input class="sal-pf1 sal-editable" type="number" step="0.01"
-         value="${Number(saved.pf1 || 0).toFixed(2)}">
+         value="${pf1.toFixed(2)}">
 </td>
 
 <td>
   <input class="sal-esi sal-editable" type="number" step="0.01"
-         value="${Number(saved.esi || 0).toFixed(2)}">
+         value="${esi.toFixed(2)}">
 </td>
 
 <td>
   <input class="sal-pf readonly"
          readonly
          style="background:#f5f7fb;width:90px"
-         value="${Number(saved.pf || 0).toFixed(2)}">
+         value="${pf.toFixed(2)}">
 </td>
 
 <td>
@@ -2784,6 +2839,16 @@ inp.addEventListener('blur', (e) => {
       salaryInputsChanged({ target: amtInput });
     }
   });
+  document.querySelectorAll('.salary-company-table tbody').forEach(tbody => {
+    const rows = [...tbody.querySelectorAll('tr')].sort((a,b) =>
+      (Number(b.querySelector('.sal-paid')?.value) || 0) - (Number(a.querySelector('.sal-paid')?.value) || 0)
+    );
+    rows.forEach((row,index) => {
+      tbody.appendChild(row);
+      const serial = row.querySelector('.sticky-id');
+      if (serial) serial.textContent = index + 1;
+    });
+  });
   requestAnimationFrame(() => requestAnimationFrame(() => {
     document.querySelectorAll('#salaryTableWrap .table-wrap, #salaryTableWrap').forEach(container => {
       container.scrollTop = 0;
@@ -2841,15 +2906,14 @@ const bonus = Number(row.querySelector('.sal-bonus')?.value) || 0;
 
   // compute
   const totalAmt = amtPerShift * totalShift;
- const deductions = monthlyAdvance + mess + uf + pf + debit + jvc + other;
-const calcPaid = totalAmt - deductions + bonus;
+ const calcPaid = calculateNetSalary({totalAmt,monthlyAdvance,mess,uf,pf,debit,jvc,other,bonus});
 
   // write back formatted values
   const totalAmtInp = row.querySelector('.sal-totalAmt');
   if(totalAmtInp) totalAmtInp.value = Number(totalAmt).toFixed(2);
 
   const paidInp = row.querySelector('.sal-paid');
-  const calculatedPaidSalary = Math.round(calcPaid);
+  const calculatedPaidSalary = calcPaid;
   if(paidInp){
  paidInp.value = calculatedPaidSalary;}
   // Auto-exclude fewer than 5 shifts unless the labourer attended during the
@@ -2968,58 +3032,60 @@ async function exportShiftPDF(){
   const month = $('ownerMonth').value; if(!month){ alert('Select month'); return; }
   const { rows, labs } = await collectAttendanceForMonth(month);
   const days = getDays(month);
-  const JsPDF = window.jspdf?.jsPDF || window.jsPDF;
-  if (!JsPDF) { alert('PDF generator is unavailable. Reload the portal and try again.'); return; }
-  const pdf = new JsPDF({orientation:'landscape',unit:'mm',format:'a4',compress:true});
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const margin = 5;
-  const usableWidth = pageWidth - margin * 2;
-  const serialWidth = 8, idWidth = 19, nameWidth = 42, totalWidth = 13;
-  const dayWidth = (usableWidth - serialWidth - idWidth - nameWidth - totalWidth) / days.length;
-  const headerHeight = 8, rowHeight = 7;
-  const rowsPerPage = 23;
-  const pageTotal = Math.max(1, Math.ceil(rows.length / rowsPerPage));
-  for (let page = 0; page < pageTotal; page++) {
-    if (page) pdf.addPage('a4','landscape');
-    const pageRows = rows.slice(page * rowsPerPage, (page + 1) * rowsPerPage);
-    pdf.setFont('helvetica','bold'); pdf.setFontSize(13);
-    pdf.text(`Labour Shifts - ${formatMonthName(month)}`, pageWidth / 2, 10, {align:'center'});
-    pdf.setFontSize(5.2);
-    const headers = ['S.No','User ID','Name', ...days.map(String), 'Total'];
-    const widths = [serialWidth,idWidth,nameWidth,...days.map(()=>dayWidth),totalWidth];
-    let x = margin, y = 16;
-    headers.forEach((label,index) => {
-      pdf.setFillColor(242,236,237); pdf.setDrawColor(130,130,130);
-      pdf.rect(x,y,widths[index],headerHeight,'FD');
-      pdf.text(String(label),x + widths[index]/2,y + 5.4,{align:'center',maxWidth:widths[index]-0.8});
-      x += widths[index];
-    });
-    if (!rows.length) {
-      pdf.setFontSize(10); pdf.text('No shift data for selected month.',margin,32);
-      continue;
-    }
-    pdf.setFont('helvetica','normal');
-    pageRows.forEach((row,rowIndex) => {
-      const values = [String(row.sno),String(row.id || ''),String(row.name || ''),...days.map(day => {
-        const value = Number(row.shifts?.[day] ?? 0) || 0;
-        return value.toFixed(2);
-      })];
-      const total = days.reduce((sum,day)=>sum+(Number(row.shifts?.[day] ?? 0)||0),0);
-      values.push(total.toFixed(2));
-      y = 16 + headerHeight + rowIndex * rowHeight;
-      x = margin;
-      values.forEach((value,index) => {
-        const width = widths[index];
-        pdf.setDrawColor(170,170,170);
-        if (rowIndex % 2 === 0) { pdf.setFillColor(250,244,245); pdf.rect(x,y,width,rowHeight,'FD'); }
-        else pdf.rect(x,y,width,rowHeight,'D');
-        pdf.text(value,x + (index === 2 ? 1 : width/2),y + 4.8,{align:index === 2 ? 'left' : 'center',maxWidth:width-1});
-        x += width;
-      });
-    });
+  if (typeof html2pdf !== 'function') {
+    alert('PDF export could not load. Check your internet connection, reload the portal, and try again.');
+    return;
   }
-  try { await addLogoWatermarkToPdf(pdf); } catch (_) {}
-  pdf.save(`shifts_${month}.pdf`);
+  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const headers = ['S.No','User ID','Name', ...days.map(String), 'Total'];
+  const colWidths = [8,19,42,...days.map(() => (287 - 8 - 19 - 42 - 13) / days.length),13];
+  const colgroup = `<colgroup>${colWidths.map(width => `<col style="width:${width}mm">`).join('')}</colgroup>`;
+  const header = `<thead><tr>${headers.map(title => `<th>${escapeHtml(title)}</th>`).join('')}</tr></thead>`;
+  const bodyRows = rows.map(row => {
+    const shifts = days.map(day => Number(row.shifts?.[day] ?? 0) || 0);
+    const total = shifts.reduce((sum,value) => sum + value, 0);
+    return `<tr><td>${row.sno}</td><td>${escapeHtml(row.id || '')}</td><td class="name">${escapeHtml(row.name || '')}</td>${shifts.map(value => `<td>${value.toFixed(2)}</td>`).join('')}<td>${total.toFixed(2)}</td></tr>`;
+  });
+  const chunks = [];
+  const rowsPerPage = 23;
+  for (let i = 0; i < bodyRows.length; i += rowsPerPage) chunks.push(bodyRows.slice(i, i + rowsPerPage));
+  if (!chunks.length) chunks.push([]);
+  const pageMarkup = chunks.map((chunk,index) => `<section class="attendance-pdf-page${index ? ' next-page' : ''}">
+    <h1>Labour Shifts — ${escapeHtml(formatMonthName(month))}</h1>
+    <table>${colgroup}${header}<tbody>${chunk.length ? chunk.join('') : `<tr><td colspan="${headers.length}" class="empty">No shift data for selected month.</td></tr>`}</tbody></table>
+    <footer>Page ${index + 1} of ${chunks.length}</footer>
+  </section>`).join('');
+  const element = document.createElement('div');
+  element.className = 'attendance-pdf-export';
+  element.innerHTML = `<style>
+    .attendance-pdf-export{width:287mm;background:#fff;color:#17212b;font-family:Arial,Helvetica,sans-serif}
+    .attendance-pdf-page{box-sizing:border-box;width:287mm;min-height:195mm;padding:0;background:#fff;page-break-inside:avoid;break-inside:avoid}
+    .attendance-pdf-page.next-page{page-break-before:always;break-before:page}
+    .attendance-pdf-page h1{font-size:13pt;line-height:1.2;text-align:center;margin:0 0 4mm;padding:0 0 2mm;border-bottom:1px solid #8799aa}
+    .attendance-pdf-page table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:5.2pt}
+    .attendance-pdf-page th,.attendance-pdf-page td{box-sizing:border-box;border:0.25mm solid #9babb9;padding:1.1mm 0.4mm;text-align:center;vertical-align:middle;line-height:1.1;white-space:nowrap;overflow:hidden}
+    .attendance-pdf-page th{background:#f2eced;font-weight:bold}
+    .attendance-pdf-page td.name{text-align:left;padding-left:1mm}
+    .attendance-pdf-page tbody tr:nth-child(odd){background:#faf4f5}
+    .attendance-pdf-page .empty{padding:8mm;font-size:10pt}
+    .attendance-pdf-page footer{text-align:right;font-size:7pt;color:#596875;margin-top:2mm}
+  </style>${pageMarkup}`;
+  document.body.appendChild(element);
+  try {
+    await html2pdf().set({
+      margin:[6,5,6,5],
+      filename:`shifts_${month}.pdf`,
+      image:{type:'jpeg',quality:0.98},
+      html2canvas:{scale:2,useCORS:true,scrollX:0,scrollY:0,backgroundColor:'#ffffff'},
+      pagebreak:{mode:['css','legacy'],avoid:['.attendance-pdf-page','.attendance-pdf-page tr']},
+      jsPDF:{unit:'mm',format:'a4',orientation:'landscape',compress:true}
+    }).from(element).toPdf().get('pdf').then(addLogoWatermarkToPdf).save();
+  } catch (error) {
+    console.error('Attendance PDF export failed:',error);
+    alert('Could not create the Attendance PDF. Reload the portal and try again.');
+  } finally {
+    element.remove();
+  }
 
 }
 
@@ -3545,6 +3611,15 @@ async function lookupIFSCBranch() {
 
 $('modalIFSC').addEventListener('change', lookupIFSCBranch);
 $('modalIFSC').addEventListener('blur', lookupIFSCBranch);
+['modalUserId', 'modalName'].forEach(id => {
+  const input = $(id);
+  input.addEventListener('input', () => {
+    if (input.value === input.value.toUpperCase()) return;
+    const start = input.selectionStart, end = input.selectionEnd;
+    input.value = input.value.toUpperCase();
+    if (start !== null && end !== null) input.setSelectionRange(start, end);
+  });
+});
 
 function openLabourModal(editId){
   $('labourModal').classList.remove('hidden');
@@ -3646,7 +3721,7 @@ $('saveLabourBtn').onclick = async ()=>{
     return;
   }
 
-  const enteredId = $('modalUserId').value.trim();
+  const enteredId = $('modalUserId').value.trim().toUpperCase();
   const editingId = $('labourModal').dataset.edit || '';
   const existingRecord = editingId ? await fetchLabourById(editingId) : null;
   const addingTemporary = !editingId && !enteredId;
@@ -3658,7 +3733,7 @@ $('saveLabourBtn').onclick = async ()=>{
   }
   const id = enteredId || (keepingTemporary ? editingId : `TEMP_${Date.now()}_${Math.random().toString(36).slice(2, 7).toUpperCase()}`);
   const isPromotingTemporary = Boolean(existingRecord?.isTemporary && enteredId && enteredId !== editingId);
-  const name = $('modalName').value.trim();
+  const name = $('modalName').value.trim().toUpperCase();
   const pwd = $('modalPwd').value.trim();
   const rate = Number($('modalRate').value) || 0;
   const pfNo = $('modalPFNo').value.trim();
@@ -3909,19 +3984,19 @@ $('labourSalary').innerHTML = `
 <tr><td class="left">Advance</td><td>₹${Number(saved.monthlyAdvance || 0).toFixed(2)}</td></tr>
 <tr><td class="left">Mess</td><td>₹${Number(saved.mess || 0).toFixed(2)}</td></tr>
 <tr><td class="left">U/F</td><td>₹${Number(saved.uf || 0).toFixed(2)}</td></tr>
-<tr><td class="left">P/F</td><td>₹${Number(saved.pf || 0).toFixed(2)}</td></tr>
+<tr><td class="left">P/F</td><td>₹${getPfDeduction(saved).toFixed(2)}</td></tr>
 <tr><td class="left">Debit</td><td>₹${Number(saved.debit || 0).toFixed(2)}</td></tr>
 <tr><td class="left">JVC</td><td>₹${Number(saved.jvc || 0).toFixed(2)}</td></tr>
 <tr><td class="left">Other</td><td>₹${Number(saved.other || 0).toFixed(2)}</td></tr>
 <tr>
   <td class="left"><strong>Paid Salary</strong></td>
-  <td><strong>₹${Number(saved.paid || 0).toFixed(2)}</strong></td>
+  <td><strong>₹${getSavedNetSalary(saved).toFixed(2)}</strong></td>
 </tr>
 <tr><td class="left">Payment Mode</td><td>${saved.paymentMode || '—'}</td></tr>
 </tbody>
 </table>
 <div class="paid-box">
-  PAID SALARY : ₹${Number(saved.paid || 0).toFixed(2)}
+  PAID SALARY : ₹${getSavedNetSalary(saved).toFixed(2)}
 </div>
 
 `;
@@ -4119,6 +4194,50 @@ function visibleSalaryRows() {
 
 /* utility to download files */
 function downloadBlob(content, filename, mime){ const blob = new Blob([content], {type:mime}); const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); }
+
+const bankListDate = new Date();
+$('labourBankMonth').value = `${bankListDate.getFullYear()}-${String(bankListDate.getMonth()+1).padStart(2,'0')}`;
+async function getMonthlyLabourBankRows(month) {
+  const snapshot = await db.collection('labours').get();
+  return snapshot.docs.map(doc => doc.data()).filter(labour => {
+    if (labour.activeFrom && month < labour.activeFrom) return false;
+    if (labour.status === 'inactive' && labour.inactiveFrom && month >= labour.inactiveFrom) return false;
+    if (labour.status === 'inactive' && !labour.inactiveFrom) return false;
+    return ['A/c', 'Within A/c'].includes(normalizeSalaryPaymentMode(labour.paymentMode));
+  }).map(labour => {
+    const assignment = (Array.isArray(labour.companyTimeline) ? labour.companyTimeline : [])
+      .filter(item => String(item.effectiveFrom || '') <= month)
+      .sort((a,b) => String(a.effectiveFrom || '').localeCompare(String(b.effectiveFrom || ''))).at(-1);
+    return [String(labour.name ?? ''), String(labour.accountNo ?? ''),
+      String(labour.ifsc ?? '').trim().toUpperCase(), String(assignment?.companyName ?? labour.companyName ?? ''),
+      String(labour.branch ?? '')];
+  }).sort((a,b) => a[3].localeCompare(b[3]) || a[0].localeCompare(b[0]));
+}
+async function runMonthlyLabourBankList(download) {
+  if (!isOwnerSignedIn()) { alert('Owner sign-in required to view the labour bank list.'); return; }
+  const month = $('labourBankMonth').value;
+  if (!month) { alert('Select a month.'); return; }
+  const button = $(download ? 'exportLabourBankList' : 'showLabourBankList');
+  button.disabled = true;
+  try {
+    const rows = await getMonthlyLabourBankRows(month);
+    const headers = ['Labour Name', 'Account Number', 'IFSC Code', 'Company Name', 'Branch'];
+    if (download) {
+      if (!rows.length) { alert('No account-paid labour found for this month.'); return; }
+      if (typeof XLSX === 'undefined') throw new Error('Excel download is unavailable. Check your internet connection and reload the portal.');
+      downloadExcelWorkbook(headers, rows, `labour_account_list_${month}.xlsx`, 'Labour Bank List');
+    } else {
+      const host = $('labourBankList');
+      host.hidden = false;
+      host.innerHTML = `<h4>Account labour — ${escapeHtml(month)} (${rows.length})</h4>` +
+        (rows.length ? `<table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(value=>`<td>${escapeHtml(value || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<p>No account-paid labour found for this month.</p>');
+    }
+  } catch (err) { alert('Account list failed: ' + err.message); }
+  finally { button.disabled = false; }
+}
+$('showLabourBankList').onclick = () => runMonthlyLabourBankList(false);
+$('exportLabourBankList').onclick = () => runMonthlyLabourBankList(true);
+$('labourBankMonth').onchange = () => { $('labourBankList').hidden = true; $('labourBankList').innerHTML = ''; };
 
 /* export full data backup (new) */
 $('exportBackup').onclick = async ()=>{
@@ -4476,6 +4595,7 @@ async function renderAccountSummary() {
         // South Indian Bank rows first, then all other banks.
         const typeOrder = { 'Within Bank': 0, 'Other Bank': 1 };
         return typeOrder[a.accountType] - typeOrder[b.accountType] ||
+            (Number(b.salary?.paid) || 0) - (Number(a.salary?.paid) || 0) ||
             (a.lab.name || '').localeCompare(b.lab.name || '');
     });
 
@@ -4494,8 +4614,7 @@ async function renderAccountSummary() {
         const lab = item.lab;
         const salary = item.salary || {};
         // Salary amount directly from saved salary sheet
-        const salaryAmt =
-            Number(salary.paid || 0);
+        const salaryAmt = getSavedNetSalary(salary);
 
         const holderName = lab.holderName || '';
 
@@ -4572,8 +4691,8 @@ async function renderAccountSummary() {
 
     applyCompanyWorkspaceFilter();
     const selectedAccountRows = includedData.filter(item => companyIsSelected(item.lab.companyName || 'Unassigned'));
-    const selectedOtherTotal = selectedAccountRows.filter(item => item.accountType === 'Other Bank').reduce((sum, item) => sum + Number(item.salary?.paid || 0), 0);
-    const selectedWithinTotal = selectedAccountRows.filter(item => item.accountType === 'Within Bank').reduce((sum, item) => sum + Number(item.salary?.paid || 0), 0);
+    const selectedOtherTotal = selectedAccountRows.filter(item => item.accountType === 'Other Bank').reduce((sum, item) => sum + getSavedNetSalary(item.salary || {}), 0);
+    const selectedWithinTotal = selectedAccountRows.filter(item => item.accountType === 'Within Bank').reduce((sum, item) => sum + getSavedNetSalary(item.salary || {}), 0);
     $('accountTotalBox').innerHTML =
         `OTHER BANK TOTAL : ₹ ${selectedOtherTotal.toFixed(2)} &nbsp; | &nbsp; WITHIN BANK TOTAL : ₹ ${selectedWithinTotal.toFixed(2)}`;
 }
@@ -4848,7 +4967,7 @@ async function renderCurrentMonthBonusLabours() {
   output.appendChild(note);
 
   const tableTemplate = document.createElement('table');
-  tableTemplate.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
+  tableTemplate.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th><th>Total Shifts</th></tr></thead>';
   const companyTableHost = document.createElement('div');
   output.appendChild(companyTableHost);
 
@@ -4865,7 +4984,7 @@ async function renderCurrentMonthBonusLabours() {
     const rangeEnd = toDate < monthEnd ? toDate : monthEnd;
     officialLeaveByMonth.set(month, await getCompanyOfficialLeaveDates(companyLabourGroups, month, rangeStart, rangeEnd, getCachedAttendance));
   }
-  const highestDaysFirst = (a, b) => b.totalDays - a.totalDays;
+  const highestShiftsFirst = (a, b) => b.totalShifts - a.totalShifts || b.totalDays - a.totalDays;
 
   const renderRows = () => {
     companyTableHost.replaceChildren();
@@ -4888,7 +5007,7 @@ async function renderCurrentMonthBonusLabours() {
       const body = document.createElement('tbody');
       items.forEach((item, index) => {
         const row = document.createElement('tr');
-        [index + 1, item.identityNo, item.name, formatBonusMonthsTwoLines(item.workingMonths), formatBonusDaysTwoLines(item.workingMonths), formatBonusDays(item.totalDays)].forEach((value, columnIndex) => {
+        [index + 1, item.identityNo, item.name, formatBonusMonthsTwoLines(item.workingMonths), formatBonusDaysTwoLines(item.workingMonths), formatBonusDays(item.totalDays), formatBonusDays(item.totalShifts)].forEach((value, columnIndex) => {
           const cell = document.createElement('td');
           if (value.includes?.('<br>')) {
             cell.className = columnIndex === 3 ? 'bonus-months-cell' : 'bonus-days-cell';
@@ -4921,6 +5040,7 @@ async function renderCurrentMonthBonusLabours() {
     const idNumbers = [...new Set(identityGroup.map(item => item.id).filter(id => id !== pfNo))];
     const workingMonths = [];
     let totalDays = 0;
+    let totalShifts = 0;
 
     for (const month of months) {
       const attendance = await fetchMergedAttendanceForLabour(identityGroup, month, getCachedAttendance);
@@ -4931,6 +5051,7 @@ async function renderCurrentMonthBonusLabours() {
       const rangeStart = fromDate > monthStart ? fromDate : monthStart;
       const rangeEnd = toDate < monthEnd ? toDate : monthEnd;
       let workingDays = 0;
+      let monthShifts = 0;
     let leaveDays = 0;
     let currentLeaveStreak = 0;
     let maxLeaveStreak = 0;
@@ -4942,6 +5063,7 @@ async function renderCurrentMonthBonusLabours() {
       while (cursor.getTime() <= finalDate) {
         const date = cursor.toISOString().slice(0, 10);
         const shift = Number(shiftsByDate[date]) || 0;
+        monthShifts += Math.max(0, shift);
         if (officialLeaveDates.has(date)) {
           // Office leave is skipped and does not break a personal-leave streak.
         } else if (shift >= BONUS_FULL_DAY_MINIMUM_SHIFT) {
@@ -4960,6 +5082,7 @@ async function renderCurrentMonthBonusLabours() {
       if (maxLeaveStreak > 7 || workingDays <= 0) continue;
       workingMonths.push({ month, days: workingDays });
       totalDays += workingDays;
+      totalShifts += monthShifts;
     }
 
     if (!workingMonths.length || totalDays < BONUS_MINIMUM_DAYS) {
@@ -4973,16 +5096,17 @@ async function renderCurrentMonthBonusLabours() {
       name: labour.name || '',
       companyName: labour.companyName || 'Unassigned',
       workingMonths,
-      totalDays
+      totalDays,
+      totalShifts
     };
     bonusEligibleRows.push(rowData);
-    bonusEligibleRows.sort(highestDaysFirst);
+    bonusEligibleRows.sort(highestShiftsFirst);
     bonusPdfRows = bonusEligibleRows.slice();
     renderRows();
     note.textContent = 'Loading bonus days: ' + (groupIndex + 1) + ' of ' + labourGroups.length + ' workers checked.';
   }
 
-  bonusEligibleRows.sort(highestDaysFirst);
+  bonusEligibleRows.sort(highestShiftsFirst);
   bonusPdfRows = bonusEligibleRows.slice();
   renderRows();
   note.textContent = 'Working days count dates with at least ' + BONUS_FULL_DAY_MINIMUM_SHIFT +
@@ -5025,7 +5149,7 @@ function requireBonusEligibleRows() {
 
 $('exportBonusCSV').onclick = () => {
   if (!requireBonusEligibleRows()) return;
-  const headers = ['S.No', 'PF/ID No', 'Name', 'Working Months', 'Working Days (by month)', 'Total Days'];
+  const headers = ['S.No', 'PF/ID No', 'Name', 'Working Months', 'Working Days (by month)', 'Total Days', 'Total Shifts'];
   const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
   const csvRows = [headers.map(csvCell).join(',')];
   getActiveBonusRows().forEach((row, index) => csvRows.push([
@@ -5034,7 +5158,8 @@ $('exportBonusCSV').onclick = () => {
     row.name,
     row.workingMonths.map(item => getBonusMonthLabel(item.month)).join(', '),
     row.workingMonths.map(item => formatBonusDays(item.days)).join(' + '),
-    formatBonusDays(row.totalDays)
+    formatBonusDays(row.totalDays),
+    formatBonusDays(row.totalShifts)
   ].map(csvCell).join(',')));
   downloadBlob(csvRows.join('\n'), 'bonus_eligible_labours.csv', 'text/csv');
 };
@@ -5042,14 +5167,15 @@ $('exportBonusCSV').onclick = () => {
 $('exportBonusXLS').onclick = () => {
   if (!requireBonusEligibleRows()) return;
   const table = document.createElement('table');
-  table.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
+  table.innerHTML = '<thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th><th>Total Shifts</th></tr></thead>';
   const body = document.createElement('tbody');
   getActiveBonusRows().forEach((row, index) => {
     const tr = document.createElement('tr');
     [index + 1, row.identityNo, row.name,
       formatBonusMonthsTwoLines(row.workingMonths),
       formatBonusDaysTwoLines(row.workingMonths),
-      formatBonusDays(row.totalDays)
+      formatBonusDays(row.totalDays),
+      formatBonusDays(row.totalShifts)
     ].forEach(value => {
       const cell = document.createElement('td');
       if (value.includes?.('<br>')) cell.innerHTML = value;
@@ -5081,7 +5207,7 @@ $('exportBonusXLS').onclick = () => {
   const printable = document.createElement('div');
   printable.className = 'bonus-print-root';
   const printStyle = document.createElement('style');
-  printStyle.textContent = `#bonusPrintRoot{width:281mm;margin:0;padding:0;color:#000;font-family:Arial,sans-serif;font-size:9pt}.bonus-pdf-page{width:281mm;box-sizing:border-box;margin:0;padding:0;break-inside:avoid;page-break-inside:avoid}.bonus-pdf-page-next{break-before:page;page-break-before:always}.bonus-pdf-title{margin:0 0 3mm;color:#000;font-size:12pt;font-weight:700}.bonus-pdf-subtitle{margin:0 0 4mm;color:#000;font-size:8pt;font-weight:600}.bonus-print-table{width:281mm;margin:0;table-layout:fixed;border-collapse:collapse;font-size:9pt;color:#000}.bonus-print-table thead{display:table-header-group}.bonus-print-table th,.bonus-print-table td{position:static!important;top:auto!important;z-index:auto!important;border:1px solid #222;padding:1.5mm 1mm;text-align:center;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;color:#000;font-weight:600}.bonus-print-table th{background:#eef3f8;font-weight:700}.bonus-print-table th:nth-child(1),.bonus-print-table td:nth-child(1){width:8mm}.bonus-print-table th:nth-child(2),.bonus-print-table td:nth-child(2){width:29mm}.bonus-print-table th:nth-child(3),.bonus-print-table td:nth-child(3){width:50mm}.bonus-print-table th:nth-child(4),.bonus-print-table td:nth-child(4){width:52mm;line-height:1.2}.bonus-print-table th:nth-child(5),.bonus-print-table td:nth-child(5){width:120mm;line-height:1.2}.bonus-print-table th:nth-child(6),.bonus-print-table td:nth-child(6){width:22mm}.bonus-print-table tr{break-inside:avoid;page-break-inside:avoid}`;
+  printStyle.textContent = `#bonusPrintRoot{width:281mm;margin:0;padding:0;color:#000;font-family:Arial,sans-serif;font-size:9pt}.bonus-pdf-page{width:281mm;box-sizing:border-box;margin:0;padding:0;break-inside:avoid;page-break-inside:avoid}.bonus-pdf-page-next{break-before:page;page-break-before:always}.bonus-pdf-title{margin:0 0 3mm;color:#000;font-size:12pt;font-weight:700}.bonus-pdf-subtitle{margin:0 0 4mm;color:#000;font-size:8pt;font-weight:600}.bonus-print-table{width:281mm;margin:0;table-layout:fixed;border-collapse:collapse;font-size:9pt;color:#000}.bonus-print-table thead{display:table-header-group}.bonus-print-table th,.bonus-print-table td{position:static!important;top:auto!important;z-index:auto!important;border:1px solid #222;padding:1.5mm 1mm;text-align:center;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;color:#000;font-weight:600}.bonus-print-table th{background:#eef3f8;font-weight:700}.bonus-print-table th:nth-child(1),.bonus-print-table td:nth-child(1){width:8mm}.bonus-print-table th:nth-child(2),.bonus-print-table td:nth-child(2){width:29mm}.bonus-print-table th:nth-child(3),.bonus-print-table td:nth-child(3){width:50mm}.bonus-print-table th:nth-child(4),.bonus-print-table td:nth-child(4){width:52mm;line-height:1.2}.bonus-print-table th:nth-child(5),.bonus-print-table td:nth-child(5){width:100mm;line-height:1.2}.bonus-print-table th:nth-child(6),.bonus-print-table td:nth-child(6){width:22mm}.bonus-print-table th:nth-child(7),.bonus-print-table td:nth-child(7){width:20mm}.bonus-print-table tr{break-inside:avoid;page-break-inside:avoid}`;
   printStyle.id = 'bonusPrintStyle';
   printable.id = 'bonusPrintRoot';
   document.head.appendChild(printStyle);
@@ -5099,7 +5225,7 @@ $('exportBonusXLS').onclick = () => {
     subtitle.textContent = fromDate && toDate ? `Attendance period: ${fromDate} to ${toDate}` : '';
     const table = document.createElement('table');
     table.className = 'bonus-print-table';
-    table.innerHTML = '<colgroup><col style="width:8mm"><col style="width:29mm"><col style="width:50mm"><col style="width:52mm"><col style="width:120mm"><col style="width:22mm"></colgroup><thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th></tr></thead>';
+    table.innerHTML = '<colgroup><col style="width:8mm"><col style="width:29mm"><col style="width:50mm"><col style="width:52mm"><col style="width:100mm"><col style="width:22mm"><col style="width:20mm"></colgroup><thead><tr><th>S.No</th><th>PF/ID No</th><th>Name</th><th>Working Months</th><th>Working Days (by month)</th><th>Total Days</th><th>Total Shifts</th></tr></thead>';
     const body = document.createElement('tbody');
     const pageRows = getActiveBonusPdfRows().slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
     pageRows.forEach((labour, rowIndex) => {
@@ -5107,7 +5233,8 @@ $('exportBonusXLS').onclick = () => {
       [pageIndex * rowsPerPage + rowIndex + 1, labour.identityNo, labour.name,
         formatBonusMonthsTwoLines(labour.workingMonths),
         formatBonusDaysTwoLines(labour.workingMonths),
-        formatBonusDays(labour.totalDays)
+        formatBonusDays(labour.totalDays),
+        formatBonusDays(labour.totalShifts)
       ].forEach(value => {
         const td = document.createElement('td');
         if (typeof value === 'string' && value.includes('<br>')) td.innerHTML = value;
